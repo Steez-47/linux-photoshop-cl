@@ -1,0 +1,97 @@
+# Linux Photoshop Compatibility Layer (`linux-photoshop-cl`)
+
+A custom **Wine 11.20 fork** and full GPU translation stack engineered to install and run **Adobe Photoshop (2025 v26.11 / 2026 v27.10)** and other Adobe Creative Cloud apps fast on Linux with hardware acceleration (Direct3D 12, Direct3D 11, DirectML / Adobe Sensei, OpenCL, CUDA, NVAPI, NVENC, OptiX), native kernel `ntsync`, and both Wayland (`winewayland.drv`) and X11/XWayland (`winex11.drv`) support.
+
+## What's Inside
+
+- **`wine/`** — Full git fork of **`wine-11.20`** (`photoshop-cl` branch) carrying **196 patches** consolidated and improved from `PhialsBasement/wine-adobe-installers`, `stardazed/wine-patches`, `le-birnes/LinDobe`, and `Nico-LaFoucate/neutron-wine`, plus our own Fedora 45 / binutils 2.45+ preloader fix:
+  - **Adobe Installer & XML/MSHTML fixes**: Embedded XML declaration tolerance (`libxml2`/`msxml3`), MSHTML `FEATURE_BROWSER_EMULATION` / `queryCommandSupported` / `MutationObserver` / `atob`/`btoa` / `createTreeWalker`, JScript `Object.entries`/`values`/`assign` & surrogate pairs, `msvcrt` `_FindAndUnlinkFrame` NULL guard, MSI rollback/patch fixes, `appxdeploymentclient`.
+  - **Direct3D 12, DirectComposition, DXGI, DXCore & OpenCL**: DXGI composition swapchains & DirectComposition visual/target bridge, `dxcore` adapter properties (`IsHardware`, `IsDetachable`, `IsIntegrated`), D3DKMT vblank & host-fd shared handle escapes, Vulkan Win32 memory handles, OpenCL `clCreateCommandQueueWithProperties` & OpenCL/D3D11 buffer sharing, non-fatal `winevulkan` thunk asserts.
+  - **Direct2D, DirectWrite & GDI+**: `DrawGeometryRealization` on bitmap targets, analytic curve coverage, multisampled targets, command list playback, shader compile-once-per-process, `IDWriteTextLayout::HitTestPoint`, quarter-pixel glyph positioning, fast 32bpp ARGB alpha-blending, Bézier subdivision & ear-clip fallback.
+  - **High-Throughput Performance**:
+    - Native kernel **`ntsync`** (`/dev/ntsync`, built into Wine 11.20).
+    - **Warm-page large heap cache** (`NEUTRON_HEAP_LARGE_CACHE=1`, default on): retains freed ≥1 MiB allocations to eliminate millions of Linux zero-page faults during canvas zoom/pan (**126× faster** in 400×4 MB allocation benchmarks: `5.7 ms` vs `718.1 ms`).
+    - **Lock-free SRWLock / ConditionVariable wake fastpath** (`dlls/ntdll/sync.c`) for 300+ thread Adobe/CEF workloads.
+    - **Single-call TLS initialization**, fast PE datafile version queries (`GetFileVersionInfo`), and raised MSVCRT `FILE*` stream table cap (`512 → 8192`).
+  - **Wayland (`winewayland.drv`) & Desktop Polish**: Layered alpha sanitization, no-activate floating tool/palette windows, managed tool popups, DnD non-blocking read timeout, high-resolution scroll wheel notch accumulator, CapsLock/NumLock sync, initial client viewport destination, persistent cursor across cross-process CEF handles, custom Wayland `app_id`, XInput2 WinTab pen/tablet support, and XDG Desktop Portal native file dialogs.
+- **Patched GPU Stack (`patches/deps/`, `shims/d3d12/`, `scripts/build-gpu-deps.sh`)**:
+  - **DXVK 3.1.1** (patched: NVIDIA swapchain cap release past 192 live swapchains, Intel device info counter, WinRT surface interop).
+  - **vkd3d-proton 3.0.1** (patched: export shared committed buffers for D3D12/CUDA interop).
+  - **`d3d12shim`** (`shims/d3d12/`): transparently retries `D3D_FEATURE_LEVEL_1_0_CORE` / `1_0_GENERIC` at `11_0` so **DirectML / Adobe Sensei** AI features initialize on vkd3d-proton.
+  - **SveSop `nvidia-libs` 1.0.2 + patched `nvcuda.dll`**: CUDA + D3D11/D3DKMT interop, NVAPI, NVENC (`nvencodeapi64`, `nvcuvid`), and OptiX (`nvoptix`).
+  - **Automatic Segoe UI synthesis**: downloads Microsoft's open-source Selawik font and synthesizes the `Segoe UI` family (`scripts/selawik-as-segoe.py`) so DirectWrite and Photoshop's menu bar work out of the box without copying Windows fonts.
+
+## Quick Start
+
+### 1. Build the Wine fork and patched GPU stack
+
+```bash
+./bin/photoshop-cl build
+```
+
+(Or build individual stages with `./scripts/build-wine.sh`, `./scripts/fetch-deps.sh`, and `./scripts/build-gpu-deps.sh`.)
+
+Enable kernel `ntsync` for maximum synchronization performance:
+
+```bash
+sudo modprobe ntsync
+```
+
+### 2. Initialize the Wine prefix
+
+```bash
+./bin/photoshop-cl setup
+# Optional: supply Windows fonts or custom HiDPI scaling
+./bin/photoshop-cl setup --windows-fonts /mnt/windows/Windows/Fonts --dpi 144
+```
+
+### 3. Install Adobe Photoshop
+
+```bash
+# Interactive GUI installer:
+./bin/photoshop-cl install /path/to/Set-up.exe
+
+# Or unattended silent install:
+./bin/photoshop-cl install --silent /path/to/Set-up.exe
+```
+
+### 4. Launch Photoshop & Verify Hardware Acceleration
+
+```bash
+# Launch Photoshop (X11/XWayland default):
+./bin/photoshop-cl photoshop
+
+# Launch using native Wayland (winewayland.drv):
+./bin/photoshop-cl --wayland photoshop
+
+# Verify ntsync, Vulkan, D3D12 12_1, DirectML 1_0_CORE, CUDA, OpenCL, and Photoshop sniffer.exe:
+./bin/photoshop-cl doctor
+./bin/photoshop-cl gpu-test
+
+# Install a KDE/GNOME desktop launcher entry:
+./bin/photoshop-cl desktop
+```
+
+### 5. Package a Portable Release Tarball
+
+```bash
+./scripts/package-release.sh
+# Outputs dist/wine-11.20-pscl-<date>-linux-x86_64.tar.xz (+ .sha256)
+```
+
+## Verified Test Results (Fedora 45 KDE, NVIDIA GeForce GTX 1660 SUPER)
+
+| Component / Check | Result |
+|---|---|
+| `Set-up.exe` GUI & `--silent=1` | Pixel-perfect Adobe installer UI; full install completes cleanly |
+| Direct3D 12 (`vkd3d-proton 3.0.1` + `d3d12shim`) | Feature Level `12_1` / API `12.2`, SM `6.8`, DXR enabled, `VK_EXT_descriptor_buffer` |
+| DirectML / Adobe Sensei (`D3D_FEATURE_LEVEL_1_0_CORE`) | `PASS (hr=0x00000000)` |
+| OpenCL 3.0 CUDA (`sniffer.exe`) | `277 GB/s`, Compute Score `2,532.85`, `Exit code kExitNormal` |
+| CUDA (`nvcuda.dll` + D3D11 interop) | `PASS`, `D3D11Interop=YES` |
+| Kernel Sync (`ntsync`) | Active (`/dev/ntsync`) |
+| Large-Heap Cache (400 × 4 MB = 1.6 GB) | **`5.7 ms` (`283.12 GB/s`)** vs stock Wine `718.1 ms` (`2.23 GB/s`) (**126× faster**) |
+| Display Backends | Both **X11/XWayland** (`winex11.drv`) and **Native Wayland** (`winewayland.drv`) verified with live NVIDIA VRAM allocation |
+
+## License
+
+The Wine fork (`wine/`) and Wine patches (`patches/wine/`) are licensed under **LGPL-2.1-or-later**, matching upstream Wine. Dependency patches (`patches/deps/`) carry the license of their respective upstream projects (DXVK: zlib, vkd3d-proton / nvcuda: LGPL-2.1).

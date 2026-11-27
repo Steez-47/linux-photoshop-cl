@@ -1,0 +1,186 @@
+#!/usr/bin/env bash
+# photoshop-cl: CLI manager and launcher for our Wine Adobe/Photoshop compatibility layer.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+source "$ROOT/bin/env.sh"
+
+usage() {
+  cat <<'EOF'
+Usage: photoshop-cl [global-options] <command> [args...]
+
+Global options:
+  --wayland          Force native Wayland backend (winewayland.drv)
+  --x11              Force X11/XWayland backend (winex11.drv)
+  --prefix DIR       Override WINEPREFIX
+
+Commands:
+  build [--clean]          Build our Wine fork and patched GPU stack
+  setup [opts]             Create/refresh prefix (DXVK, vkd3d-proton, d3d12shim, CUDA, fonts)
+  install [--silent] <exe> Run an Adobe/Photoshop installer (e.g. Set-up.exe) inside the prefix
+  photoshop [files]        Launch installed Adobe Photoshop
+  run <exe> [args]         Run any Windows executable in the prefix
+  doctor                   Check ntsync, Vulkan GPU, D3D12, CUDA, OpenCL, and prefix health
+  gpu-test                 Run DirectML/D3D12/CUDA/OpenCL/heap probe + Photoshop sniffer.exe
+  desktop                  Install KDE/GNOME .desktop launcher for installed Adobe Photoshop
+  winecfg                  Open winecfg for the prefix
+  kill                     Stop all Wine processes in the prefix (wineserver -k)
+  shell                    Drop into a subshell with our Wine runtime in PATH
+EOF
+}
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --wayland) export PSCL_DISPLAY=wayland; unset DISPLAY; shift ;;
+    --x11)     export PSCL_DISPLAY=x11; shift ;;
+    --prefix)  export WINEPREFIX="$2"; shift 2 ;;
+    -h|--help) usage; exit 0 ;;
+    *) break ;;
+  esac
+done
+
+cmd="${1:-help}"
+shift || true
+
+ensure_adobe_core_fonts() {
+  local d="$WINEPREFIX/drive_c/Program Files/Common Files/Adobe/Fonts"
+  [ -f "$d/MyriadPro-Regular.otf" ] && return
+  find "$WINEPREFIX/drive_c/Program Files/Adobe" -path '*/Required/Fonts/*' \
+    \( -iname 'MyriadPro-*.otf' -o -iname 'MinionPro-*.otf' \) 2>/dev/null |
+    while read -r f; do mkdir -p "$d"; cp -n "$f" "$d/"; done
+}
+
+find_photoshop_exe() {
+  find "$WINEPREFIX/drive_c/Program Files/Adobe" -maxdepth 3 -iname 'Photoshop.exe' 2>/dev/null | sort -V | tail -n 1
+}
+
+case "$cmd" in
+  build)
+    "$ROOT/scripts/build-wine.sh" "$@"
+    "$ROOT/scripts/fetch-deps.sh"
+    "$ROOT/scripts/build-gpu-deps.sh"
+    ;;
+  setup)
+    "$ROOT/scripts/setup-prefix.sh" "$@"
+    ;;
+  install)
+    SILENT_FLAG=""
+    if [ "${1:-}" = "--silent" ]; then
+      SILENT_FLAG="--silent=1"
+      shift
+    fi
+    [ $# -ge 1 ] || { echo "error: pass path to installer executable (e.g. Set-up.exe)" >&2; exit 1; }
+    [ -f "$WINEPREFIX/system.reg" ] || "$ROOT/scripts/setup-prefix.sh"
+    installer="$1"; shift
+    installer_dir="$(cd "$(dirname "$installer")" && pwd)"
+    installer_base="$(basename "$installer")"
+    log="$PSCL_HOME/logs/install-$(date +%Y%m%d-%H%M%S).log"
+    echo "==> Launching installer: $installer_dir/$installer_base ${SILENT_FLAG:+$SILENT_FLAG }$*"
+    echo "    log: $log"
+    if [ -n "$SILENT_FLAG" ]; then
+      ( cd "$installer_dir" && wine "$installer_base" "$SILENT_FLAG" "$@" ) >"$log" 2>&1
+    else
+      ( cd "$installer_dir" && wine "$installer_base" "$@" ) >"$log" 2>&1
+    fi
+    rc=$?
+    wineserver -w || true
+    ensure_adobe_core_fonts
+    echo "==> Installer exited with code $rc (log: $log)"
+    exit "$rc"
+    ;;
+  photoshop|ps)
+    exe="$(find_photoshop_exe)"
+    if [ -z "$exe" ]; then
+      echo "error: Photoshop.exe not found in $WINEPREFIX/drive_c/Program Files/Adobe" >&2
+      echo "Run: photoshop-cl install /path/to/Set-up.exe" >&2
+      exit 1
+    fi
+    ensure_adobe_core_fonts
+    export NEUTRON_WAYLAND_APP_ID="${NEUTRON_WAYLAND_APP_ID:-adobe-photoshop}"
+    log="$PSCL_HOME/logs/photoshop-$(date +%Y%m%d-%H%M%S).log"
+    echo "==> Launching: $exe"
+    echo "    log: $log"
+    args=()
+    for a in "$@"; do
+      if [ -e "$a" ]; then args+=("$(winepath -w "$a")"); else args+=("$a"); fi
+    done
+    wine "$exe" "${args[@]}" >"$log" 2>&1
+    ;;
+  run)
+    [ $# -ge 1 ] || { echo "error: pass executable to run" >&2; exit 1; }
+    exec wine "$@"
+    ;;
+  doctor)
+    echo "=== linux-photoshop-cl doctor ==="
+    echo "Runtime:     $PSCL_RUNTIME ($(wine --version 2>/dev/null || echo 'NOT BUILT'))"
+    echo "Prefix:      $WINEPREFIX ($([ -f "$WINEPREFIX/system.reg" ] && echo 'initialized' || echo 'not initialized'))"
+    echo "Kernel sync: $([ -r /dev/ntsync ] && echo 'ntsync READY (/dev/ntsync)' || echo 'ntsync unavailable (run: sudo modprobe ntsync)')"
+    echo "Large heap:  NEUTRON_HEAP_LARGE_CACHE=${NEUTRON_HEAP_LARGE_CACHE:-0}"
+    echo "Display env: DISPLAY=${DISPLAY:-<unset>} WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-<unset>} PSCL_DISPLAY=${PSCL_DISPLAY:-auto}"
+    if command -v vulkaninfo >/dev/null 2>&1; then
+      echo "Vulkan GPUs:"
+      vulkaninfo --summary 2>/dev/null | grep -E "deviceName|driverInfo|apiVersion" | sed 's/^/  /'
+    fi
+    if [ -e /proc/driver/nvidia/version ]; then
+      echo "NVIDIA:      $(head -n1 /proc/driver/nvidia/version)"
+      echo "NVAPI:       DXVK_ENABLE_NVAPI=${DXVK_ENABLE_NVAPI:-0}"
+    fi
+    if [ -f "$WINEPREFIX/system.reg" ]; then
+      SYS="$WINEPREFIX/drive_c/windows/system32"
+      echo "Prefix DLLs:"
+      for f in d3d11.dll dxgi.dll d3d12.dll d3d12_vkd3d.dll d3d12core.dll nvcuda.dll nvapi64.dll; do
+        [ -f "$SYS/$f" ] && echo "  [OK] $f ($(stat -c %s "$SYS/$f") bytes)" || echo "  [--] $f (missing)"
+      done
+      echo "Segoe UI:    $([ -f "$WINEPREFIX/drive_c/windows/Fonts/segoeui.ttf" ] && echo 'installed' || echo 'MISSING')"
+      ps_exe="$(find_photoshop_exe || true)"
+      echo "Photoshop:   ${ps_exe:-not installed}"
+    fi
+    ;;
+  gpu-test)
+    probe="$PSCL_HOME/deps/pscl-gpu/x64/gpu_probe.exe"
+    [ -f "$probe" ] || probe="$ROOT/lib/pscl-gpu/x64/gpu_probe.exe"
+    if [ ! -f "$probe" ] && command -v x86_64-w64-mingw32-gcc >/dev/null 2>&1; then
+      mkdir -p "$(dirname "$probe")"
+      x86_64-w64-mingw32-gcc -O2 -o "$probe" "$ROOT/tools/gpu_probe/gpu_probe.c" -ldxguid -luuid
+    fi
+    if [ -f "$probe" ]; then
+      echo "=== GPU / DirectML / CUDA / OpenCL / Heap Probe ==="
+      WINEDEBUG=-all wine "$probe" 2>/dev/null || true
+    fi
+    ps_exe="$(find_photoshop_exe || true)"
+    if [ -n "$ps_exe" ] && [ -f "$(dirname "$ps_exe")/sniffer.exe" ]; then
+      echo "=== Photoshop sniffer.exe ==="
+      ( cd "$(dirname "$ps_exe")" && WINEDEBUG=-all wine sniffer.exe 2>/dev/null ) || true
+    fi
+    ;;
+  desktop)
+    apps_dir="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+    mkdir -p "$apps_dir"
+    cat > "$apps_dir/photoshop-cl.desktop" <<DEOF
+[Desktop Entry]
+Type=Application
+Name=Adobe Photoshop (Photoshop-CL)
+Comment=Adobe Photoshop via linux-photoshop-cl Wine fork
+Exec=$ROOT/bin/photoshop-cl photoshop %F
+Terminal=false
+Categories=Graphics;2DGraphics;RasterGraphics;
+MimeType=image/vnd.adobe.photoshop;image/png;image/jpeg;image/tiff;
+StartupWMClass=adobe-photoshop
+DEOF
+    update-desktop-database "$apps_dir" 2>/dev/null || true
+    echo "Installed desktop entry: $apps_dir/photoshop-cl.desktop"
+    ;;
+  winecfg)
+    exec wine winecfg "$@"
+    ;;
+  kill|off)
+    wineserver -k || true
+    ;;
+  shell)
+    echo "Entering linux-photoshop-cl shell (WINEPREFIX=$WINEPREFIX)"
+    exec "${SHELL:-/bin/bash}"
+    ;;
+  help|*)
+    usage
+    ;;
+esac

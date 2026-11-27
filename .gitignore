@@ -1,0 +1,12 @@
+# Build outputs and packaged archives
+dist/
+runtime/
+lib/
+*.log
+*.png
+*.tar.xz
+*.tar.xz.sha256
+
+# The full Wine git fork lives in wine/ as its own git repository
+# (kept separate from the top-level wrapper repo so top-level git status stays instant)
+wine/

@@ -1,0 +1,26 @@
+diff --git a/configure b/configure
+index ccfb504..79803ce 100755
+--- a/configure
++++ b/configure
+@@ -12872,7 +12872,7 @@ else case e in #(
+                   aarch64)
+                                                             as_fn_append WINEPRELOADER_LDFLAGS " -static -Wl,-Ttext=0x7d7d000000" ;;
+                   *)
+-                    as_fn_append WINEPRELOADER_LDFLAGS " -static -Wl,-Ttext=0x7d7d00000000" ;;
++                    as_fn_append WINEPRELOADER_LDFLAGS " -static -Wl,-Ttext-segment=0x7d7d00000000" ;;
+                 esac
+              ;;
+ esac
+diff --git a/configure.ac b/configure.ac
+index 285e1cc..0963ea9 100644
+--- a/configure.ac
++++ b/configure.ac
+@@ -1093,7 +1093,7 @@ case $host_os in
+                     dnl space; limit the text section load address to that.
+                     AS_VAR_APPEND([WINEPRELOADER_LDFLAGS],[" -static -Wl,-Ttext=0x7d7d000000"]) ;;
+                   *)
+-                    AS_VAR_APPEND([WINEPRELOADER_LDFLAGS],[" -static -Wl,-Ttext=0x7d7d00000000"]) ;;
++                    AS_VAR_APPEND([WINEPRELOADER_LDFLAGS],[" -static -Wl,-Ttext-segment=0x7d7d00000000"]) ;;
+                 esac
+             ])
+             ;;

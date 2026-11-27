@@ -52,6 +52,9 @@ int main(void)
             printf("DXGI Factory: FAIL\n");
             failures++;
         }
+    } else {
+        printf("DXGI: FAIL (LoadLibrary dxgi.dll failed)\n");
+        failures++;
     }
 
     /* 3. CUDA (patched nvcuda.dll + D3D11 interop) */

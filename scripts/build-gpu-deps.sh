@@ -20,15 +20,24 @@ if ! command -v meson >/dev/null || ! command -v ninja >/dev/null; then
   export PATH="$DEPS/venv/bin:$PATH"
 fi
 
+apply_patch_strict() {
+  local repo="$1" p="$2"
+  if git -C "$repo" apply --reverse --check "$p" 2>/dev/null; then
+    return 0
+  fi
+  git -C "$repo" apply --check "$p" || { echo "error: patch failed to apply cleanly: $p" >&2; exit 1; }
+  git -C "$repo" apply "$p"
+}
+
 echo "==> Building patched vkd3d-proton 3.0.1 (d3d12core.dll)..."
 V="$SRC/vkd3d-proton-pscl"
 if [ ! -d "$V" ]; then
   git clone -q --branch v3.0.1 --depth 1 https://github.com/HansKristian-Work/vkd3d-proton.git "$V"
   git -C "$V" submodule update -q --init --recursive --depth 1
-  for p in "$ROOT"/patches/deps/vkd3d-proton-3.0.1-*.patch; do
-    git -C "$V" apply "$p"
-  done
 fi
+for p in "$ROOT"/patches/deps/vkd3d-proton-3.0.1-*.patch; do
+  apply_patch_strict "$V" "$p"
+done
 meson setup --reconfigure --cross-file "$V/build-win64.txt" --buildtype release --strip -Denable_tests=false \
   "$V/build" "$V" >/dev/null 2>&1 || \
   meson setup --cross-file "$V/build-win64.txt" --buildtype release --strip -Denable_tests=false \
@@ -44,7 +53,7 @@ if [ ! -d "$D" ]; then
   git -C "$D" submodule update -q --init --recursive --depth 1
 fi
 for p in "$ROOT"/patches/deps/dxvk-3.1.1-*.patch; do
-  git -C "$D" apply --check "$p" 2>/dev/null && git -C "$D" apply "$p" || true
+  apply_patch_strict "$D" "$p"
 done
 [ -d "$D/build.w64" ] || meson setup --cross-file "$D/build-win64.txt" --buildtype release --strip "$D/build.w64" "$D" >/dev/null
 ninja -C "$D/build.w64" src/d3d11/d3d11.dll >/dev/null
@@ -55,10 +64,10 @@ N="$SRC/nvcuda-pscl"
 if [ ! -d "$N" ]; then
   git clone -q https://github.com/SveSop/nvcuda.git "$N"
   git -C "$N" checkout -q d4c0fca9c570fa47fcf16a527e292d1e64772af6
-  for p in "$ROOT"/patches/deps/nvcuda-d4c0fca-*.patch; do
-    git -C "$N" apply "$p"
-  done
 fi
+for p in "$ROOT"/patches/deps/nvcuda-d4c0fca-*.patch; do
+  apply_patch_strict "$N" "$p"
+done
 (
   cd "$N"
   winegcc -m64 --no-gnu-unique -D__WINESRC__ -mwindows -shared -Iinclude -Idlls/nvcuda -O2 \

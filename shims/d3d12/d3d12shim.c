@@ -1,7 +1,7 @@
 /* d3d12.dll shim in front of vkd3d-proton (renamed d3d12_vkd3d.dll).
- * vkd3d-proton rejects D3D_FEATURE_LEVEL_1_0_CORE (compute-only devices, used by
- * DirectML / Adobe Sensei through DXCore). A feature level 11_0 device offers everything a
- * core device does, so such requests are retried at 11_0. Everything else is forwarded. */
+ * vkd3d-proton rejects D3D_FEATURE_LEVEL_1_0_CORE / 1_0_GENERIC (compute-only devices used
+ * by DirectML / Adobe Sensei through DXCore). A feature level 11_0 device offers everything
+ * a core device does, so those requests are retried at 11_0. Everything else is forwarded. */
 #include <windows.h>
 #include <unknwn.h>
 
@@ -9,11 +9,26 @@
 #define D3D_FEATURE_LEVEL_1_0_CORE    0x1000
 #define D3D_FEATURE_LEVEL_11_0        0xb000
 
-static HMODULE real;
+static INIT_ONCE real_once = INIT_ONCE_STATIC_INIT;
+static HMODULE real_mod;
+
+static BOOL CALLBACK load_real_d3d12(PINIT_ONCE once, PVOID param, PVOID *ctx)
+{
+    WCHAR path[MAX_PATH];
+    UINT len = GetSystemDirectoryW(path, MAX_PATH);
+    if (len > 0 && len + 18 < MAX_PATH) {
+        lstrcpyW(path + len, L"\\d3d12_vkd3d.dll");
+        real_mod = LoadLibraryW(path);
+    }
+    if (!real_mod)
+        real_mod = LoadLibraryA("d3d12_vkd3d.dll");
+    return TRUE;
+}
+
 static FARPROC fn(const char *name)
 {
-    if (!real) real = LoadLibraryA("d3d12_vkd3d.dll");
-    return real ? GetProcAddress(real, name) : NULL;
+    InitOnceExecuteOnce(&real_once, load_real_d3d12, NULL, NULL);
+    return real_mod ? GetProcAddress(real_mod, name) : NULL;
 }
 
 HRESULT WINAPI D3D12CreateDevice(IUnknown *adapter, UINT level, REFIID iid, void **device)
@@ -28,7 +43,12 @@ HRESULT WINAPI D3D12CreateDevice(IUnknown *adapter, UINT level, REFIID iid, void
     return hr;
 }
 
-#define FWD(name, args, call) HRESULT WINAPI name args { HRESULT (WINAPI *p) args = (void *)fn(#name); return p ? p call : E_FAIL; }
+#define FWD(name, args, call) \
+    HRESULT WINAPI name args { \
+        HRESULT (WINAPI *p) args = (void *)fn(#name); \
+        return p ? p call : E_FAIL; \
+    }
+
 FWD(D3D12CreateRootSignatureDeserializer, (const void *a, SIZE_T b, REFIID c, void **d), (a, b, c, d))
 FWD(D3D12CreateVersionedRootSignatureDeserializer, (const void *a, SIZE_T b, REFIID c, void **d), (a, b, c, d))
 FWD(D3D12EnableExperimentalFeatures, (UINT a, const IID *b, void *c, UINT *d), (a, b, c, d))

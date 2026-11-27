@@ -42,7 +42,9 @@ export FONTCONFIG_FILE="${FONTCONFIG_FILE:-$PSCL_SRC/config/fonts.conf}"
 
 mkdir -p "$PSCL_HOME/logs" "$PSCL_HOME/cache/shaders"
 export DXVK_LOG_PATH="$PSCL_HOME/logs"
+export DXVK_CONFIG_FILE="${DXVK_CONFIG_FILE:-$PSCL_SRC/config/dxvk.conf}"
 export VKD3D_SHADER_CACHE_PATH="${VKD3D_SHADER_CACHE_PATH:-$PSCL_HOME/cache/shaders}"
+export DXVK_SHADER_CACHE_PATH="${DXVK_SHADER_CACHE_PATH:-$PSCL_HOME/cache/shaders}"
 export DXVK_STATE_CACHE_PATH="${DXVK_STATE_CACHE_PATH:-$PSCL_HOME/cache/shaders}"
 
 # Performance tuning from our Wine fork patches:
@@ -59,7 +61,7 @@ case "${PSCL_DISPLAY:-auto}" in
     unset DISPLAY
     ;;
   x11)
-    # Keep DISPLAY; unset WAYLAND_DISPLAY only if user explicitly wants X11-only
+    unset WAYLAND_DISPLAY
     ;;
   auto)
     ;;

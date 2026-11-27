@@ -2,7 +2,7 @@
 # photoshop-cl: CLI manager and launcher for our Wine Adobe/Photoshop compatibility layer.
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+ROOT="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
 source "$ROOT/bin/env.sh"
 
 usage() {
@@ -18,13 +18,14 @@ Commands:
   build [--clean]          Build our Wine fork and patched GPU stack
   setup [opts]             Create/refresh prefix (DXVK, vkd3d-proton, d3d12shim, CUDA, fonts)
   install [--silent] <exe> Run an Adobe/Photoshop installer (e.g. Set-up.exe) inside the prefix
-  photoshop [files]        Launch installed Adobe Photoshop
+  photoshop [files]        Launch installed Adobe Photoshop (latest version by default)
   run <exe> [args]         Run any Windows executable in the prefix
+  fix-signin               Disable blank-white CEF licensing helper so Adobe uses system browser/IE
   doctor                   Check ntsync, Vulkan GPU, D3D12, CUDA, OpenCL, and prefix health
   gpu-test                 Run DirectML/D3D12/CUDA/OpenCL/heap probe + Photoshop sniffer.exe
   desktop                  Install KDE/GNOME .desktop launcher for installed Adobe Photoshop
   winecfg                  Open winecfg for the prefix
-  kill                     Stop all Wine processes in the prefix (wineserver -k)
+  kill|off                 Stop all Wine processes in the prefix (wineserver -k)
   shell                    Drop into a subshell with our Wine runtime in PATH
 EOF
 }
@@ -32,7 +33,7 @@ EOF
 while [ $# -gt 0 ]; do
   case "$1" in
     --wayland) export PSCL_DISPLAY=wayland; unset DISPLAY; shift ;;
-    --x11)     export PSCL_DISPLAY=x11; shift ;;
+    --x11)     export PSCL_DISPLAY=x11; unset WAYLAND_DISPLAY; shift ;;
     --prefix)  export WINEPREFIX="$2"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *) break ;;
@@ -42,6 +43,20 @@ done
 cmd="${1:-help}"
 shift || true
 
+use_ie_licensing() {
+  # Adobe's Chromium licensing window (adobe_licensing_wf.exe) renders blank white under Wine
+  # and leaves orphaned helper processes hanging. Renaming it makes Adobe NGL fall back cleanly
+  # to the system browser + patched Wine MSHTML/IE engine.
+  local f r=1
+  for f in "$WINEPREFIX/drive_c/Program Files"*"/Common Files/Adobe/Adobe Desktop Common/NGL/adobe_licensing_wf.exe"; do
+    if [ -f "$f" ]; then
+      mv -f "$f" "$f.disabled"
+      r=0
+    fi
+  done
+  return $r
+}
+
 ensure_adobe_core_fonts() {
   local d="$WINEPREFIX/drive_c/Program Files/Common Files/Adobe/Fonts"
   [ -f "$d/MyriadPro-Regular.otf" ] && return
@@ -50,8 +65,26 @@ ensure_adobe_core_fonts() {
     while read -r f; do mkdir -p "$d"; cp -n "$f" "$d/"; done
 }
 
+ensure_photoshop_wintab() {
+  # Enable WinTab stylus pressure/tilt/eraser in Photoshop (UseSystemStylus 0) unless user set it.
+  local ps_folder="$1" u f
+  for u in "$WINEPREFIX/drive_c/users/"*/; do
+    [ -d "$u" ] || continue
+    [ "$(basename "$u")" = "Public" ] && continue
+    f="$u/AppData/Roaming/Adobe/$ps_folder/$ps_folder Settings/PSUserConfig.txt"
+    grep -qiE '^[[:space:]]*UseSystemStylus\b' "$f" 2>/dev/null && continue
+    mkdir -p "$(dirname "$f")" || continue
+    {
+      [ -s "$f" ] && [ -n "$(tail -c1 "$f" 2>/dev/null || true)" ] && printf '\r\n'
+      printf '# linux-photoshop-cl: use WinTab for tablet pressure, tilt, and eraser\r\nUseSystemStylus 0\r\n'
+    } >> "$f"
+  done
+}
+
 find_photoshop_exe() {
-  find "$WINEPREFIX/drive_c/Program Files/Adobe" -maxdepth 3 -iname 'Photoshop.exe' 2>/dev/null | sort -V | tail -n 1
+  local adobe_dir="$WINEPREFIX/drive_c/Program Files/Adobe"
+  [ -d "$adobe_dir" ] || return 0
+  find "$adobe_dir" -maxdepth 3 -iname 'Photoshop.exe' 2>/dev/null | sort -V | tail -n 1 || true
 }
 
 case "$cmd" in
@@ -62,6 +95,13 @@ case "$cmd" in
     ;;
   setup)
     "$ROOT/scripts/setup-prefix.sh" "$@"
+    ;;
+  fix-signin)
+    if use_ie_licensing; then
+      echo "Disabled CEF adobe_licensing_wf.exe (Adobe will now use system browser / IE sign-in)."
+    else
+      echo "Nothing to do (adobe_licensing_wf.exe not present or already disabled)."
+    fi
     ;;
   install)
     SILENT_FLAG=""
@@ -77,13 +117,21 @@ case "$cmd" in
     log="$PSCL_HOME/logs/install-$(date +%Y%m%d-%H%M%S).log"
     echo "==> Launching installer: $installer_dir/$installer_base ${SILENT_FLAG:+$SILENT_FLAG }$*"
     echo "    log: $log"
+    set +e
     if [ -n "$SILENT_FLAG" ]; then
       ( cd "$installer_dir" && wine "$installer_base" "$SILENT_FLAG" "$@" ) >"$log" 2>&1
     else
       ( cd "$installer_dir" && wine "$installer_base" "$@" ) >"$log" 2>&1
     fi
     rc=$?
-    wineserver -w || true
+    set -e
+    # Wait briefly for installer child tasks, but do NOT hang indefinitely on Adobe background daemons
+    # (AdobeIPCBroker, CCXProcess, adobe_licensing_wf_helper).
+    for _ in 1 2 3; do
+      pgrep -f "$installer_base" >/dev/null 2>&1 || break
+      sleep 1
+    done
+    use_ie_licensing || true
     ensure_adobe_core_fonts
     echo "==> Installer exited with code $rc (log: $log)"
     exit "$rc"
@@ -95,7 +143,13 @@ case "$cmd" in
       echo "Run: photoshop-cl install /path/to/Set-up.exe" >&2
       exit 1
     fi
+    # Ensure CEF licensing helper stays disabled (Adobe installers/updates can restore it)
+    use_ie_licensing || true
     ensure_adobe_core_fonts
+    # Only enable X11 WinTab stylus mode when running under X11/XWayland
+    if [ "${PSCL_DISPLAY:-auto}" != "wayland" ] && [ -n "${DISPLAY:-}" ]; then
+      ensure_photoshop_wintab "$(basename "$(dirname "$exe")")"
+    fi
     export NEUTRON_WAYLAND_APP_ID="${NEUTRON_WAYLAND_APP_ID:-adobe-photoshop}"
     log="$PSCL_HOME/logs/photoshop-$(date +%Y%m%d-%H%M%S).log"
     echo "==> Launching: $exe"
@@ -119,7 +173,7 @@ case "$cmd" in
     echo "Display env: DISPLAY=${DISPLAY:-<unset>} WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-<unset>} PSCL_DISPLAY=${PSCL_DISPLAY:-auto}"
     if command -v vulkaninfo >/dev/null 2>&1; then
       echo "Vulkan GPUs:"
-      vulkaninfo --summary 2>/dev/null | grep -E "deviceName|driverInfo|apiVersion" | sed 's/^/  /'
+      (vulkaninfo --summary 2>/dev/null | grep -E "deviceName|driverInfo|apiVersion" | sed 's/^/  /') || echo "  (none detected)"
     fi
     if [ -e /proc/driver/nvidia/version ]; then
       echo "NVIDIA:      $(head -n1 /proc/driver/nvidia/version)"
@@ -132,11 +186,14 @@ case "$cmd" in
         [ -f "$SYS/$f" ] && echo "  [OK] $f ($(stat -c %s "$SYS/$f") bytes)" || echo "  [--] $f (missing)"
       done
       echo "Segoe UI:    $([ -f "$WINEPREFIX/drive_c/windows/Fonts/segoeui.ttf" ] && echo 'installed' || echo 'MISSING')"
+      cef_wf="$(find "$WINEPREFIX/drive_c" -maxdepth 6 -name 'adobe_licensing_wf.exe' 2>/dev/null | head -n 1 || true)"
+      echo "Sign-in fix: $([ -z "$cef_wf" ] && echo 'OK (IE/browser fallback active)' || echo 'WARNING: CEF adobe_licensing_wf.exe present (run: photoshop-cl fix-signin)')"
       ps_exe="$(find_photoshop_exe || true)"
       echo "Photoshop:   ${ps_exe:-not installed}"
     fi
     ;;
   gpu-test)
+    rc=0
     probe="$PSCL_HOME/deps/pscl-gpu/x64/gpu_probe.exe"
     [ -f "$probe" ] || probe="$ROOT/lib/pscl-gpu/x64/gpu_probe.exe"
     if [ ! -f "$probe" ] && command -v x86_64-w64-mingw32-gcc >/dev/null 2>&1; then
@@ -145,23 +202,29 @@ case "$cmd" in
     fi
     if [ -f "$probe" ]; then
       echo "=== GPU / DirectML / CUDA / OpenCL / Heap Probe ==="
-      WINEDEBUG=-all wine "$probe" 2>/dev/null || true
+      WINEDEBUG=-all wine "$probe" 2>/dev/null || rc=$?
+    else
+      echo "warning: gpu_probe.exe not built" >&2
+      rc=1
     fi
     ps_exe="$(find_photoshop_exe || true)"
     if [ -n "$ps_exe" ] && [ -f "$(dirname "$ps_exe")/sniffer.exe" ]; then
       echo "=== Photoshop sniffer.exe ==="
-      ( cd "$(dirname "$ps_exe")" && WINEDEBUG=-all wine sniffer.exe 2>/dev/null ) || true
+      ( cd "$(dirname "$ps_exe")" && WINEDEBUG=-all wine sniffer.exe 2>/dev/null ) || rc=$?
     fi
+    exit "$rc"
     ;;
   desktop)
     apps_dir="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
     mkdir -p "$apps_dir"
+    escaped_root="${ROOT//\\/\\\\}"
+    escaped_root="${escaped_root//\"/\\\"}"
     cat > "$apps_dir/photoshop-cl.desktop" <<DEOF
 [Desktop Entry]
 Type=Application
 Name=Adobe Photoshop (Photoshop-CL)
 Comment=Adobe Photoshop via linux-photoshop-cl Wine fork
-Exec=$ROOT/bin/photoshop-cl photoshop %F
+Exec="$escaped_root/bin/photoshop-cl" photoshop %F
 Terminal=false
 Categories=Graphics;2DGraphics;RasterGraphics;
 MimeType=image/vnd.adobe.photoshop;image/png;image/jpeg;image/tiff;

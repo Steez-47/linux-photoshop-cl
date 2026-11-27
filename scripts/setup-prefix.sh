@@ -31,7 +31,12 @@ for t in winetricks cabextract curl; do
 done
 
 DEPS="$PSCL_HOME/deps"
-ls -d "$DEPS"/dxvk-*/ >/dev/null 2>&1 || "$ROOT/scripts/fetch-deps.sh"
+if [ ! -d "$DEPS/dxvk-3.1.1" ] || [ ! -d "$DEPS/vkd3d-proton-3.0.1" ] || [ ! -d "$DEPS/nvidia-libs-v1.0.2" ]; then
+  "$ROOT/scripts/fetch-deps.sh"
+fi
+DXVK_DIR="$DEPS/dxvk-3.1.1"
+VKD3D_DIR="$DEPS/vkd3d-proton-3.0.1"
+NVLIBS_DIR="$DEPS/nvidia-libs-v1.0.2"
 
 SYS="$WINEPREFIX/drive_c/windows/system32"
 SYS32="$WINEPREFIX/drive_c/windows/syswow64"
@@ -119,14 +124,14 @@ override() {
 
 echo "==> Installing DXVK 3.1.1, vkd3d-proton 3.0.1, d3d12shim, and GPU acceleration..."
 for d in d3d8 d3d9 d3d10core d3d11 dxgi; do
-  cp "$DEPS"/dxvk-*/x64/$d.dll "$SYS/"
-  cp "$DEPS"/dxvk-*/x32/$d.dll "$SYS32/"
+  cp "$DXVK_DIR/x64/$d.dll" "$SYS/"
+  cp "$DXVK_DIR/x32/$d.dll" "$SYS32/"
   override "$d"
 done
 
 for d in d3d12 d3d12core; do
-  cp "$DEPS"/vkd3d-proton-*/x64/$d.dll "$SYS/"
-  cp "$DEPS"/vkd3d-proton-*/x86/$d.dll "$SYS32/"
+  cp "$VKD3D_DIR/x64/$d.dll" "$SYS/"
+  cp "$VKD3D_DIR/x86/$d.dll" "$SYS32/"
   override "$d"
 done
 
@@ -166,7 +171,7 @@ fi
 # NVIDIA CUDA / NVENC / NVAPI / OptiX bridges
 if [ -e /proc/driver/nvidia/version ]; then
   echo "==> Installing NVIDIA CUDA/NVAPI/NVENC/OptiX bridges..."
-  printf '1\n' | "$(ls -d "$DEPS"/nvidia-libs-*/ | head -1)/setup_nvlibs.sh" install
+  printf '1\n' | "$NVLIBS_DIR/setup_nvlibs.sh" install
   [ -f "$GPU/nvcuda.dll" ] && cp --remove-destination "$GPU/nvcuda.dll" "$SYS/nvcuda.dll"
 fi
 
@@ -180,9 +185,12 @@ for v in bProtectedMode bEnableProtectedModeAppContainer; do
   wine reg add 'HKCU\Software\Adobe\Adobe Acrobat\DC\Privileged' /v "$v" /t REG_DWORD /d 0 /f >/dev/null
 done
 
-# WebView2 (Adobe Home Screen) needs Wine's DirectComposition-capable dxgi/d3d11
-wine reg add 'HKCU\Software\Wine\AppDefaults\msedgewebview2.exe\DllOverrides' /v dxgi /d builtin /f >/dev/null
-wine reg add 'HKCU\Software\Wine\AppDefaults\msedgewebview2.exe\DllOverrides' /v d3d11 /d builtin /f >/dev/null
+# WebView2 / CEF panels (Home screen, UXP/CEP panels, licensing) present through DirectComposition
+# swapchains; only our patched Wine builtin dxgi/d3d11 implement composition swapchains.
+for cef_app in msedgewebview2.exe CEPHtmlEngine.exe adobe_licensing_wf.exe adobe_licensing_wf_helper.exe; do
+  wine reg add "HKCU\\Software\\Wine\\AppDefaults\\$cef_app\\DllOverrides" /v dxgi /d builtin /f >/dev/null
+  wine reg add "HKCU\\Software\\Wine\\AppDefaults\\$cef_app\\DllOverrides" /v d3d11 /d builtin /f >/dev/null
+done
 
 # Graphics driver: allow both x11 and wayland (x11 first by default; wayland first if --display wayland)
 if [ "$DISPLAY_PREF" = "wayland" ]; then

@@ -1,0 +1,178 @@
+msvcrt: Do not reference-count the locale in _wcsicmp, _wcsnicmp, _wcsupr_s_l and _wcslwr_s_l.
+
+With no explicit locale these called get_current_locale_noalloc(), which performs about fifty interlocked
+operations on cache lines shared by every thread, per call.  During Photoshop 2026 startup grab_locinfo and
+free_locinfo were 25% of main thread samples in one two-second window.  Borrow the thread's locinfo instead
+(the pattern 0146 already uses) and compare the "C" locale as plain ASCII.
+
+Measured (_wcsicmp/_wcsnicmp, "C" locale, Ryzen 5 7600): 1 thread 60 -> 17 ns, 6 threads 710 -> 18 ns.
+Results are unchanged for the "C" and German_Germany.1252 locales, and a thread flipping setlocale() while
+four others compare causes no failures.
+
+diff --git a/dlls/msvcrt/wcs.c b/dlls/msvcrt/wcs.c
+index 9ad7181..762d6eb 100644
+--- a/dlls/msvcrt/wcs.c
++++ b/dlls/msvcrt/wcs.c
+@@ -119,24 +119,50 @@ wint_t CDECL towlower(wint_t c)
+     return _towlower_l(c, NULL);
+ }
+ 
++/* The thread's locale, borrowed without taking a reference.  get_current_locale_noalloc() costs
++ * about fifty interlocked operations on cache lines shared by every thread, which dominated
++ * _wcsicmp.  The borrowed locinfo stays valid until this thread calls get_locinfo() again, so
++ * pass the result down to every nested _l call. */
++static _locale_t borrow_current_locale(_locale_tstruct *tmp)
++{
++    tmp->locinfo = get_locinfo();
++    tmp->mbcinfo = NULL;
++    return tmp;
++}
++
++static inline wchar_t ascii_wtolower(wchar_t c)
++{
++    return c >= 'A' && c <= 'Z' ? c + 'a' - 'A' : c;
++}
++
+ INT CDECL _wcsicmp_l(const wchar_t *str1, const wchar_t *str2, _locale_t locale)
+ {
+-    _locale_tstruct tmp = {0};
++    _locale_tstruct tmp;
+     wchar_t c1, c2;
+ 
+     if(!MSVCRT_CHECK_PMT(str1 != NULL) || !MSVCRT_CHECK_PMT(str2 != NULL))
+         return _NLSCMPERROR;
+ 
+     if(!locale)
+-        locale = get_current_locale_noalloc(&tmp);
++        locale = borrow_current_locale(&tmp);
+ 
+-    do
++    if(!locale->locinfo->lc_handle[LC_CTYPE])
+     {
+-        c1 = _towlower_l(*str1++, locale);
+-        c2 = _towlower_l(*str2++, locale);
+-    } while(c1 && (c1 == c2));
++        do
++        {
++            c1 = ascii_wtolower(*str1++);
++            c2 = ascii_wtolower(*str2++);
++        } while(c1 && (c1 == c2));
++    }
++    else
++    {
++        do
++        {
++            c1 = _towlower_l(*str1++, locale);
++            c2 = _towlower_l(*str2++, locale);
++        } while(c1 && (c1 == c2));
++    }
+ 
+-    free_locale_noalloc(&tmp);
+     return c1 - c2;
+ }
+ 
+@@ -164,7 +190,7 @@ INT CDECL _wcsicmp( const wchar_t* str1, const wchar_t* str2 )
+ INT CDECL _wcsnicmp_l(const wchar_t *str1, const wchar_t *str2,
+         size_t n, _locale_t locale)
+ {
+-    _locale_tstruct tmp = {0};
++    _locale_tstruct tmp;
+     wchar_t c1, c2;
+ 
+     if (!n)
+@@ -174,15 +200,25 @@ INT CDECL _wcsnicmp_l(const wchar_t *str1, const wchar_t *str2,
+         return _NLSCMPERROR;
+ 
+     if(!locale)
+-        locale = get_current_locale_noalloc(&tmp);
++        locale = borrow_current_locale(&tmp);
+ 
+-    do
++    if(!locale->locinfo->lc_handle[LC_CTYPE])
++    {
++        do
++        {
++            c1 = ascii_wtolower(*str1++);
++            c2 = ascii_wtolower(*str2++);
++        } while(--n && c1 && (c1 == c2));
++    }
++    else
+     {
+-        c1 = _towlower_l(*str1++, locale);
+-        c2 = _towlower_l(*str2++, locale);
+-    } while(--n && c1 && (c1 == c2));
++        do
++        {
++            c1 = _towlower_l(*str1++, locale);
++            c2 = _towlower_l(*str2++, locale);
++        } while(--n && c1 && (c1 == c2));
++    }
+ 
+-    free_locale_noalloc(&tmp);
+     return c1 - c2;
+ }
+ 
+@@ -366,7 +402,7 @@ wchar_t* CDECL _wcsset( wchar_t* str, wchar_t c )
+  */
+ int CDECL _wcsupr_s_l( wchar_t* str, size_t n, _locale_t locale )
+ {
+-  _locale_tstruct tmp = {0};
++  _locale_tstruct tmp;
+   wchar_t* ptr = str;
+ 
+   if (!str || !n)
+@@ -377,21 +413,16 @@ int CDECL _wcsupr_s_l( wchar_t* str, size_t n, _locale_t locale )
+   }
+ 
+   if(!locale)
+-    locale = get_current_locale_noalloc(&tmp);
++    locale = borrow_current_locale(&tmp);
+ 
+   while (n--)
+   {
+     if (!*ptr)
+-    {
+-      free_locale_noalloc(&tmp);
+       return 0;
+-    }
+     *ptr = _towupper_l(*ptr, locale);
+     ptr++;
+   }
+ 
+-  free_locale_noalloc(&tmp);
+-
+   /* MSDN claims that the function should return and set errno to
+    * ERANGE, which doesn't seem to be true based on the tests. */
+   *str = '\0';
+@@ -430,7 +461,7 @@ wchar_t* CDECL _wcsupr( wchar_t *str )
+  */
+ int CDECL _wcslwr_s_l( wchar_t* str, size_t n, _locale_t locale )
+ {
+-  _locale_tstruct tmp = {0};
++  _locale_tstruct tmp;
+   wchar_t* ptr = str;
+ 
+   if (!str || !n)
+@@ -441,21 +472,16 @@ int CDECL _wcslwr_s_l( wchar_t* str, size_t n, _locale_t locale )
+   }
+ 
+   if(!locale)
+-    locale = get_current_locale_noalloc(&tmp);
++    locale = borrow_current_locale(&tmp);
+ 
+   while (n--)
+   {
+     if (!*ptr)
+-    {
+-      free_locale_noalloc(&tmp);
+       return 0;
+-    }
+     *ptr = _towlower_l(*ptr, locale);
+     ptr++;
+   }
+ 
+-  free_locale_noalloc(&tmp);
+-
+   /* MSDN claims that the function should return and set errno to
+    * ERANGE, which doesn't seem to be true based on the tests. */
+   *str = '\0';

@@ -82,6 +82,50 @@ ensure_photoshop_wintab() {
   done
 }
 
+# True while this prefix runs anything besides Wine services and Adobe background helpers.
+prefix_has_foreground_apps() {
+  local env_file argv name
+  while IFS= read -r env_file; do
+    argv="$(tr '\0' '\n' 2>/dev/null <"${env_file%environ}cmdline")" || continue
+    name="${argv%%$'\n'*}"
+    name="${name##*[\\/]}"
+    case "${name,,}" in
+      explorer.exe) [[ $argv == *$'\n'/desktop* ]] || return 0 ;;
+      services.exe|winedevice.exe|plugplay.exe|svchost.exe|lsass.exe|rpcss.exe|conhost.exe|\
+      tabtip.exe|winemenubuilder.exe|adobeipcbroker.exe|ccxprocess.exe|node.exe|cclibrary.exe|\
+      coresync.exe|adobeupdateservice.exe|crlogtransport.exe|adobenotificationclient.exe) ;;
+      *.exe|wine|wine64|wine-preloader|wine64-preloader) return 0 ;;
+    esac
+  done < <(grep -lzxF -- "WINEPREFIX=$WINEPREFIX" /proc/[0-9]*/environ 2>/dev/null)
+  return 1
+}
+
+# Adobe's helpers keep running after Photoshop quits (13 processes, about 560 MB).
+# Stop them unless something else is still open in the prefix.
+stop_idle_wine() {
+  [ "${PSCL_KEEP_BACKGROUND:-0}" = 1 ] && return 0
+  prefix_has_foreground_apps && return 0
+  sleep "${PSCL_EXIT_GRACE:-10}"
+  prefix_has_foreground_apps || wineserver -k 2>/dev/null || true
+}
+
+# Photoshop has no use for game controllers, but Wine reads every report from a connected one
+# (about 5% of a CPU core for an idle DualSense). Pen tablets use XInput and are not affected.
+# PSCL_GAMEPADS=1 keeps controller and raw HID input.
+configure_controllers() {
+  local off=1 marker="$WINEPREFIX/.pscl-controllers"
+  local key='HKLM\System\CurrentControlSet\Services\winebus'
+  [ "${PSCL_GAMEPADS:-0}" = 1 ] && off=0
+  [ -f "$WINEPREFIX/system.reg" ] || return 0
+  [ "$(cat "$marker" 2>/dev/null)" = "$off" ] && return 0
+  wine reg add "$key" /v DisableHidraw /t REG_DWORD /d "$off" /f >/dev/null 2>&1 &&
+  wine reg add "$key" /v DisableInput /t REG_DWORD /d "$off" /f >/dev/null 2>&1 &&
+  wine reg add "$key" /v 'Enable SDL' /t REG_DWORD /d "$((1 - off))" /f >/dev/null 2>&1 &&
+  echo "$off" >"$marker" || return 0
+  # The input driver reads these when Wine's services start, and reg just started them.
+  prefix_has_foreground_apps || { wineserver -k && wineserver -w; } 2>/dev/null || true
+}
+
 find_photoshop_exe() {
   local adobe_dir="$WINEPREFIX/drive_c/Program Files/Adobe"
   [ -d "$adobe_dir" ] || return 0
@@ -147,6 +191,7 @@ case "$cmd" in
     # Ensure CEF licensing helper stays disabled (Adobe installers/updates can restore it)
     use_ie_licensing || true
     ensure_adobe_core_fonts
+    configure_controllers || true
     # Sync user Fonts, Textures, Brushes, Presets & Plug-ins 1:1 from ~/Documents/Photoshop
     if [ -x "$ROOT/scripts/sync-assets.sh" ]; then
       "$ROOT/scripts/sync-assets.sh" --quiet || true
@@ -163,7 +208,10 @@ case "$cmd" in
     for a in "$@"; do
       if [ -e "$a" ]; then args+=("$(winepath -w "$a")"); else args+=("$a"); fi
     done
-    wine "$exe" "${args[@]}" >"$log" 2>&1
+    rc=0
+    wine "$exe" "${args[@]}" >"$log" 2>&1 || rc=$?
+    stop_idle_wine
+    exit "$rc"
     ;;
   run)
     [ $# -ge 1 ] || { echo "error: pass executable to run" >&2; exit 1; }

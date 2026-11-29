@@ -1,0 +1,147 @@
+From: linux-photoshop-cl
+Subject: [PATCH] ntdll: Evict stale large heap cache entries when a byte cap is full, not only when slots are.
+
+neutron_large_cache_put() only evicted when all 32 slots were occupied. The per-heap byte cap (96 MB)
+fills much earlier -- a dozen 8 MB blocks -- after which every freed block of any other size was released
+while the unused ones stayed cached for the life of the process.
+
+Evict oldest first until the new region fits, but only entries that 32 later frees have not reused.
+Evicting recently used ones was measured to be about 70% slower than the old code when live 8 MB and
+40 MB blocks together slightly exceed the budget.
+
+HeapAlloc/touch/HeapFree loops, old -> new:
+  switch from 8 MB blocks to 20 MB / 40 MB blocks    8979 / 9042 ms -> 246 / 539 ms
+  8 MB x4 + 40 MB x2 every 4th round                 2254 -> 1120 ms
+  1 MB x32 + 60 MB every 8th round                   4039 ->  899 ms
+  random 1-16 MB, 12 live                            1429 ->  886 ms
+No pattern tested was slower than before.
+
+diff --git a/dlls/ntdll/heap.c b/dlls/ntdll/heap.c
+index 389bdd8..939c171 100644
+--- a/dlls/ntdll/heap.c
++++ b/dlls/ntdll/heap.c
+@@ -140,6 +140,7 @@ WINE_DECLARE_DEBUG_CHANNEL(nheapcache);
+  * sizes per heap. */
+ #define NEUTRON_LARGE_CACHE_COUNT 32
+ #define NEUTRON_LARGE_CACHE_MAX   (96 * 1024 * 1024)   /* per heap */
++#define NEUTRON_LARGE_CACHE_STALE 32   /* frees after which an unused entry may be evicted */
+ 
+ /* PROCESS-WIDE byte cap, SCALED TO THE MACHINE.
+  *
+@@ -469,7 +470,8 @@ struct heap
+     ARENA_LARGE     *neutron_cache[NEUTRON_LARGE_CACHE_COUNT];
+     SIZE_T           neutron_cache_size[NEUTRON_LARGE_CACHE_COUNT];
+     SIZE_T           neutron_cache_bytes;
+-    unsigned int     neutron_cache_next;   /* round-robin eviction cursor */
++    unsigned int     neutron_cache_stamp[NEUTRON_LARGE_CACHE_COUNT]; /* clock when kept */
++    unsigned int     neutron_cache_clock;  /* counts frees offered to the cache */
+     SUBHEAP          subheap;
+ };
+ 
+@@ -842,55 +844,82 @@ static ARENA_LARGE *neutron_large_cache_get( struct heap *heap, ULONG flags, SIZ
+ /* Retain a freed region instead of releasing it. TRUE => kept, caller must NOT free it. */
+ static BOOL neutron_large_cache_put( struct heap *heap, ULONG flags, ARENA_LARGE *arena, SIZE_T region_size )
+ {
+-    unsigned int i, slot = ~0u;
+-    ARENA_LARGE *evicted = NULL;
++    unsigned int i, slot = ~0u, count = 0, clock, stale_count = 0;
++    ARENA_LARGE *evicted[NEUTRON_LARGE_CACHE_COUNT];
++    SIZE_T total_max, total, stale_bytes = 0;
+     BOOL kept = FALSE;
+ 
+     if (!neutron_large_cache_on()) return FALSE;
+     if (region_size > NEUTRON_LARGE_CACHE_MAX) return FALSE;
++    total_max = neutron_large_cache_total_max();
+ 
+     heap_lock( heap, flags );
+ 
++    clock = ++heap->neutron_cache_clock;
+     for (i = 0; i < NEUTRON_LARGE_CACHE_COUNT; i++)
+     {
+-        if (heap->neutron_cache[i]) continue;
+-        slot = i;
+-        break;
++        if (!heap->neutron_cache[i]) slot = i;
++        else if (clock - heap->neutron_cache_stamp[i] > NEUTRON_LARGE_CACHE_STALE)
++        {
++            stale_bytes += heap->neutron_cache_size[i];
++            stale_count++;
++        }
+     }
+ 
+-    /* No free slot: EVICT, round-robin. Without eviction the cache dies PERMANENTLY the first
+-     * time every slot fills with a size the app stops asking for -- each later free finds no
+-     * room, releases its region, and the hit rate collapses to zero in a way that depends on
+-     * allocation order. Caught by copybench: row 5 went fast in one run and slow in the next,
+-     * because rows 1-4 had filled all the slots with other sizes first. */
+-    if (slot == ~0u)
+-    {
+-        slot = heap->neutron_cache_next % NEUTRON_LARGE_CACHE_COUNT;
+-        heap->neutron_cache_next = slot + 1;
+-        evicted = heap->neutron_cache[slot];
+-        heap->neutron_cache_bytes -= heap->neutron_cache_size[slot];
+-        InterlockedExchangeAdd64( &neutron_cache_total, -(LONG64)heap->neutron_cache_size[slot] );
+-        heap->neutron_cache[slot] = NULL;
+-        heap->neutron_cache_size[slot] = 0;
++    /* EVICT, oldest first, until there is both a free slot and room under both byte caps.
++     * Without eviction the cache dies PERMANENTLY once it fills with sizes the app stops
++     * asking for -- each later free finds no room, releases its region, and the hit rate
++     * collapses to zero. That applies to the byte caps as much as to the slot count: a dozen
++     * 8 MB blocks exhaust the per-heap budget while most slots are still free.
++     *
++     * Only STALE entries may go. Evicting blocks that are being reused costs more than it
++     * gains when the working set is slightly larger than the budget (live 8 MB and 40 MB
++     * blocks pushing each other out). And evict nothing unless that actually makes room. */
++    total = ReadNoFence64( &neutron_cache_total );
++    if ((slot != ~0u || stale_count)
++        && heap->neutron_cache_bytes - stale_bytes + region_size <= NEUTRON_LARGE_CACHE_MAX
++        && total - min( stale_bytes, total ) + region_size <= total_max)
++    {
++        while (slot == ~0u
++               || heap->neutron_cache_bytes + region_size > NEUTRON_LARGE_CACHE_MAX
++               || (SIZE_T)ReadNoFence64( &neutron_cache_total ) + region_size > total_max)
++        {
++            unsigned int oldest = ~0u, age = NEUTRON_LARGE_CACHE_STALE;
++
++            for (i = 0; i < NEUTRON_LARGE_CACHE_COUNT; i++)
++            {
++                if (!heap->neutron_cache[i] || clock - heap->neutron_cache_stamp[i] <= age) continue;
++                age = clock - heap->neutron_cache_stamp[i];
++                oldest = i;
++            }
++            if (oldest == ~0u) break;   /* other heaps took the process budget meanwhile */
++            evicted[count++] = heap->neutron_cache[oldest];
++            heap->neutron_cache_bytes -= heap->neutron_cache_size[oldest];
++            InterlockedExchangeAdd64( &neutron_cache_total, -(LONG64)heap->neutron_cache_size[oldest] );
++            heap->neutron_cache[oldest] = NULL;
++            heap->neutron_cache_size[oldest] = 0;
++            slot = oldest;
++        }
+     }
+ 
+-    if (heap->neutron_cache_bytes + region_size <= NEUTRON_LARGE_CACHE_MAX
+-        && (SIZE_T)(ReadNoFence64( &neutron_cache_total ) + (LONG64)region_size) <= neutron_large_cache_total_max())
++    if (slot != ~0u && heap->neutron_cache_bytes + region_size <= NEUTRON_LARGE_CACHE_MAX
++        && (SIZE_T)(ReadNoFence64( &neutron_cache_total ) + (LONG64)region_size) <= total_max)
+     {
+         InterlockedExchangeAdd64( &neutron_cache_total, (LONG64)region_size );
+         heap->neutron_cache[slot] = arena;
+         heap->neutron_cache_size[slot] = region_size;
++        heap->neutron_cache_stamp[slot] = clock;
+         heap->neutron_cache_bytes += region_size;
+         neutron_cache_keeps++;
+         kept = TRUE;
+     }
+     heap_unlock( heap, flags );
+ 
+-    /* Release the evicted region OUTSIDE the lock: NtFreeVirtualMemory is a syscall, and
++    /* Release evicted regions OUTSIDE the lock: NtFreeVirtualMemory is a syscall, and
+      * holding the heap lock across it would serialise every other thread's allocations. */
+-    if (evicted)
++    for (i = 0; i < count; i++)
+     {
+-        void *addr = evicted;
++        void *addr = evicted[i];
+         SIZE_T size = 0;
+         NtFreeVirtualMemory( NtCurrentProcess(), &addr, &size, MEM_RELEASE );
+     }

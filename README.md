@@ -4,14 +4,15 @@ A custom **Wine 11.20 fork** and full GPU translation stack engineered to instal
 
 ## What's Inside
 
-- **`wine/`** — Full git fork of **`wine-11.20`** (`photoshop-cl` branch) carrying **196 patches** consolidated and improved from `PhialsBasement/wine-adobe-installers`, `stardazed/wine-patches`, `le-birnes/LinDobe`, and `Nico-LaFoucate/neutron-wine`, plus our own Fedora 45 / binutils 2.45+ preloader fix:
+- **`wine/`** — Full git fork of **`wine-11.20`** (`photoshop-cl` branch) carrying **199 patches** consolidated and improved from `PhialsBasement/wine-adobe-installers`, `stardazed/wine-patches`, `le-birnes/LinDobe`, and `Nico-LaFoucate/neutron-wine`, plus our own Fedora 45 / binutils 2.45+ preloader fix:
   - **Adobe Installer & XML/MSHTML fixes**: Embedded XML declaration tolerance (`libxml2`/`msxml3`), MSHTML `FEATURE_BROWSER_EMULATION` / `queryCommandSupported` / `MutationObserver` / `atob`/`btoa` / `createTreeWalker`, JScript `Object.entries`/`values`/`assign` & surrogate pairs, `msvcrt` `_FindAndUnlinkFrame` NULL guard, MSI rollback/patch fixes, `appxdeploymentclient`.
   - **Direct3D 12, DirectComposition, DXGI, DXCore & OpenCL**: DXGI composition swapchains & DirectComposition visual/target bridge, `dxcore` adapter properties (`IsHardware`, `IsDetachable`, `IsIntegrated`), D3DKMT vblank & host-fd shared handle escapes, Vulkan Win32 memory handles, OpenCL `clCreateCommandQueueWithProperties` & OpenCL/D3D11 buffer sharing, non-fatal `winevulkan` thunk asserts.
   - **Direct2D, DirectWrite & GDI+**: `DrawGeometryRealization` on bitmap targets, analytic curve coverage, multisampled targets, command list playback, shader compile-once-per-process, `IDWriteTextLayout::HitTestPoint`, quarter-pixel glyph positioning, fast 32bpp ARGB alpha-blending, Bézier subdivision & ear-clip fallback.
   - **High-Throughput Performance**:
     - Native kernel **`ntsync`** (`/dev/ntsync`, built into Wine 11.20).
-    - **Warm-page large heap cache** (`NEUTRON_HEAP_LARGE_CACHE=1`, default on): retains freed ≥1 MiB allocations to eliminate millions of Linux zero-page faults during canvas zoom/pan (**126× faster** in 400×4 MB allocation benchmarks: `5.7 ms` vs `718.1 ms`).
+    - **Warm-page large heap cache** (`NEUTRON_HEAP_LARGE_CACHE=1`, default on): retains freed ≥1 MiB allocations (dropping ones that go unused) to eliminate millions of Linux zero-page faults during canvas zoom/pan (**126× faster** in 400×4 MB allocation benchmarks: `5.7 ms` vs `718.1 ms`).
     - **Lock-free SRWLock / ConditionVariable wake fastpath** (`dlls/ntdll/sync.c`) for 300+ thread Adobe/CEF workloads.
+    - **Cheap case-insensitive string compares**: `_wcsicmp` no longer reference-counts the locale on every call (`60 → 17 ns`; with 6 threads `710 → 18 ns`).
     - **Single-call TLS initialization**, fast PE datafile version queries (`GetFileVersionInfo`), and raised MSVCRT `FILE*` stream table cap (`512 → 8192`).
   - **Wayland (`winewayland.drv`) & Desktop Polish**: Layered alpha sanitization, no-activate floating tool/palette windows, managed tool popups, DnD non-blocking read timeout, high-resolution scroll wheel notch accumulator, CapsLock/NumLock sync, initial client viewport destination, persistent cursor across cross-process CEF handles, custom Wayland `app_id`, XInput2 WinTab pen/tablet support, and XDG Desktop Portal native file dialogs.
 - **Patched GPU Stack (`patches/deps/`, `shims/d3d12/`, `scripts/build-gpu-deps.sh`)**:
@@ -68,9 +69,19 @@ sudo modprobe ntsync
 ./bin/photoshop-cl doctor
 ./bin/photoshop-cl gpu-test
 
-# Install a KDE/GNOME desktop launcher entry:
+# Install the application menu entry and Desktop shortcut:
 ./bin/photoshop-cl desktop
 ```
+
+### What the launcher does for speed
+
+`photoshop-cl photoshop` applies these automatically. Each has an environment variable to turn it off.
+
+| Behaviour | Effect measured (Ryzen 5 7600, RTX 4070 SUPER, 899 synced fonts) | Opt out |
+|---|---|---|
+| Synced fonts live in Adobe's shared font folder, which Wine does not scan in every process. Fonts that clash with a different host font are also installed system-wide. | Usable window `15.4 → 14.6 s`; all 1,785 font styles render pixel-identically | `PSCL_FONTS_SYSTEMWIDE=1` |
+| Game controller and raw HID input are off. Pen tablets use XInput and are unaffected. | Idle CPU `7.5% → 0.3–2.9%` of one core with a DualSense connected | `PSCL_GAMEPADS=1` |
+| 10 s after Photoshop closes, leftover Adobe helpers and Wine services are stopped, unless something else is open in the prefix. | Frees about 560 MB and 13 processes | `PSCL_KEEP_BACKGROUND=1` (`PSCL_EXIT_GRACE=seconds` changes the delay) |
 
 ### 5. Package a Portable Release Tarball
 

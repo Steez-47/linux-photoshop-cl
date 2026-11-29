@@ -5,9 +5,13 @@
 #
 # - Tracks synced files in a manifest so deletions in ~/Documents/Photoshop also remove
 #   those user-added files from Photoshop without ever touching built-in Adobe/Windows files.
-# - Fonts (.ttf/.otf/.ttc/.fon) are copied to BOTH C:\windows\Fonts and
-#   C:\Program Files\Common Files\Adobe\Fonts AND registered in
-#   HKLM\Software\Microsoft\Windows NT\CurrentVersion\Fonts so DirectWrite & CoolType see them.
+#   Manifest paths are relative to the prefix, so a copied or moved prefix only ever
+#   changes its own files.
+# - Fonts (.ttf/.otf/.ttc/.fon) go to C:\Program Files\Common Files\Adobe\Fonts, which
+#   Photoshop reads directly and Wine does not scan at every process start (about 1 s faster
+#   startup with ~900 fonts). A font whose PostScript name matches a *different* host font is
+#   also installed in C:\windows\Fonts and registered, so the same copy wins as before.
+#   PSCL_FONTS_SYSTEMWIDE=1 installs every font that way (for non-Adobe programs).
 # - Fast path: if nothing changed, does zero Wine calls and exits in milliseconds.
 set -euo pipefail
 
@@ -26,7 +30,7 @@ while [ $# -gt 0 ]; do
 Usage: sync-assets.sh [--quiet] [--dir DIR]
 
 Mirrors user assets 1:1 from ~/Documents/Photoshop (or --dir DIR) into Photoshop:
-  Fonts/      -> Windows Fonts + Adobe Common Fonts + DirectWrite registry
+  Fonts/      -> Adobe Common Fonts (all apps in the prefix with PSCL_FONTS_SYSTEMWIDE=1)
   Textures/   -> Photoshop Presets/Textures (and directly browsable in Documents\Photoshop\Textures)
   Brushes/    -> Presets/Brushes (.abr)
   Patterns/   -> Presets/Patterns (.pat)
@@ -49,6 +53,7 @@ export PSCL_ASSETS_DIR="$ASSETS_DIR"
 export PSCL_SYNC_QUIET="$QUIET"
 
 python3 - <<'PY'
+import filecmp
 import json
 import os
 import shutil
@@ -83,6 +88,41 @@ SUBFOLDERS = [
 ]
 
 FONT_EXTS = {".ttf", ".otf", ".ttc", ".fon"}
+
+# Installed by setup-prefix.sh; never delete these from C:\windows\Fonts.
+PREFIX_CORE_FONTS = {
+    "andalemo.ttf", "arial.ttf", "arialbd.ttf", "arialbi.ttf", "ariali.ttf", "ariblk.ttf",
+    "comic.ttf", "comicbd.ttf", "cour.ttf", "courbd.ttf", "courbi.ttf", "couri.ttf",
+    "georgia.ttf", "georgiab.ttf", "georgiai.ttf", "georgiaz.ttf", "impact.ttf",
+    "segoeui.ttf", "segoeuib.ttf", "segoeuil.ttf", "segoeuisl.ttf", "seguisb.ttf",
+    "tahoma.ttf", "tahomabd.ttf", "times.ttf", "timesbd.ttf", "timesbi.ttf", "timesi.ttf",
+    "trebuc.ttf", "trebucbd.ttf", "trebucbi.ttf", "trebucit.ttf",
+    "verdana.ttf", "verdanab.ttf", "verdanai.ttf", "verdanaz.ttf", "webdings.ttf",
+}
+fonts_systemwide = os.environ.get("PSCL_FONTS_SYSTEMWIDE") == "1"
+
+def fc_faces(tool: str, files=()):
+    """(PostScript name, file) pairs from fc-list or fc-scan; empty if fontconfig is unavailable."""
+    try:
+        out = subprocess.check_output(
+            [tool, "--format", "%{postscriptname}\\t%{file}\\n", *files],
+            stderr=subprocess.DEVNULL, text=True,
+        )
+    except (OSError, subprocess.CalledProcessError):
+        return []
+    return [line.split("\t", 1) for line in out.splitlines() if "\t" in line]
+
+def prefix_rel(key: str):
+    """Manifest key -> path relative to the prefix, or None if it is not safely inside it.
+    Older manifests stored absolute paths; those are re-rooted onto this prefix."""
+    if os.path.isabs(key):
+        if "/drive_c/" not in key:
+            return None
+        key = "drive_c/" + key.split("/drive_c/", 1)[1]
+    parts = Path(key).parts
+    if len(parts) < 2 or parts[0] != "drive_c" or ".." in parts:
+        return None
+    return Path(*parts).as_posix()
 
 ROOT_EXT_MAP = {
     ".ttf": "Fonts",
@@ -119,8 +159,7 @@ any built-in Adobe or Windows files.
 
 Folders:
   Fonts/      TrueType/OpenType fonts (.ttf, .otf, .ttc) — subfolders supported!
-              Automatically installed into Windows Fonts, Adobe Common Fonts, and
-              registered in the Windows font registry for Photoshop/DirectWrite.
+              Installed into Adobe's shared font folder, which Photoshop reads directly.
   Textures/   Texture images & PSDs (.psd, .png, .jpg, .tif) — synced to Presets/Textures
               for Filter Gallery/Texturizer, and directly accessible from File > Place Embedded
               at Documents\\Photoshop\\Textures.
@@ -174,7 +213,7 @@ adobe_fonts_dir = prefix / "drive_c" / "Program Files" / "Common Files" / "Adobe
 def target_dirs_for(category: str):
     targets = []
     if category == "Fonts":
-        return [win_fonts_dir, adobe_fonts_dir]
+        return [adobe_fonts_dir]
 
     user_preset_map = {
         "Brushes": "Brushes",
@@ -243,10 +282,47 @@ if manifest_path.is_file():
 else:
     manifest = {"files": {}, "fonts": {}}
 
-old_files = manifest.get("files", {})
+old_files = {}
+for k, v in manifest.get("files", {}).items():
+    rel_key = prefix_rel(k)
+    if rel_key:
+        old_files[rel_key] = v
 old_fonts = manifest.get("fonts", {})
 
-# Build desired file mapping: dest_path -> (src_path, category, font_basename_or_None)
+# Wine also shows the host's fonts to programs in the prefix. A host font with the same
+# PostScript name but different contents would shadow the user's copy in Adobe's folder, so
+# those user fonts are installed system-wide as well.
+host_faces = {}  # PostScript name -> host files
+for ps_name, file in fc_faces("fc-list"):
+    if ps_name and not file.startswith((str(assets_dir) + os.sep, str(prefix) + os.sep)):
+        host_faces.setdefault(ps_name, []).append(file)
+
+old_scan = manifest.get("scan", {})
+new_scan = {}  # source font -> {"size", "mtime_ns", "faces"}
+
+def scan_fonts(sources):
+    """Fill new_scan with each font's PostScript names, reading only new or changed files."""
+    pending = []
+    for src in sources:
+        st = src.stat()
+        prev = old_scan.get(str(src))
+        if prev and prev.get("size") == st.st_size and prev.get("mtime_ns") == st.st_mtime_ns:
+            new_scan[str(src)] = prev
+        else:
+            new_scan[str(src)] = {"size": st.st_size, "mtime_ns": st.st_mtime_ns, "faces": []}
+            pending.append(str(src))
+    for i in range(0, len(pending), 200):
+        for ps_name, file in fc_faces("fc-scan", pending[i:i + 200]):
+            if ps_name and file in new_scan:
+                new_scan[file]["faces"].append(ps_name)
+
+def needs_system_copy(src: Path) -> bool:
+    if fonts_systemwide:
+        return True
+    others = {f for face in new_scan.get(str(src), {}).get("faces", []) for f in host_faces.get(face, [])}
+    return any(os.path.isfile(f) and not filecmp.cmp(src, f, shallow=False) for f in others)
+
+# Build desired file mapping: prefix-relative dest path -> (src_path, category)
 desired = {}
 desired_fonts = {}  # lower_basename -> (src_path, actual_filename)
 
@@ -254,6 +330,9 @@ def add_category_files(category: str, base_dir: Path, files_iter):
     targets = target_dirs_for(category)
     if not targets:
         return
+    files_iter = list(files_iter)
+    if category == "Fonts":
+        scan_fonts([f for f in files_iter if f.is_file() and f.suffix.lower() in FONT_EXTS])
     for src in files_iter:
         if not src.is_file() or is_ignored(src):
             continue
@@ -268,13 +347,14 @@ def add_category_files(category: str, base_dir: Path, files_iter):
                 stem = "_".join(rel.with_suffix("").parts)
                 fname = f"{stem}{src.suffix}"
                 key = fname.lower()
-            desired_fonts[key] = (src, fname)
-            for tdir in targets:
-                desired[str(tdir / fname)] = (src, category)
+            system_copy = needs_system_copy(src)
+            desired_fonts[key] = (src, fname, system_copy)
+            for tdir in targets + ([win_fonts_dir] if system_copy else []):
+                desired[(tdir / fname).relative_to(prefix).as_posix()] = (src, category)
         else:
             rel = src.relative_to(base_dir)
             for tdir in targets:
-                desired[str(tdir / rel)] = (src, category)
+                desired[(tdir / rel).relative_to(prefix).as_posix()] = (src, category)
 
 # 1. Structured subfolders
 for sub in SUBFOLDERS:
@@ -299,7 +379,7 @@ new_files = {}
 for dest_str, (src, category) in desired.items():
     st = src.stat()
     meta = {"src": str(src), "size": st.st_size, "mtime_ns": st.st_mtime_ns}
-    dest = Path(dest_str)
+    dest = prefix / dest_str
     prev = old_files.get(dest_str)
     if (
         prev is not None
@@ -318,7 +398,9 @@ for dest_str, (src, category) in desired.items():
 # Remove files that were previously synced by us but deleted from ~/Documents/Photoshop
 for dest_str in list(old_files.keys()):
     if dest_str not in desired:
-        dest = Path(dest_str)
+        dest = prefix / dest_str
+        if dest.parent == win_fonts_dir and dest.name.lower() in PREFIX_CORE_FONTS:
+            continue
         if dest.is_file() or dest.is_symlink():
             try:
                 dest.unlink()
@@ -327,7 +409,7 @@ for dest_str in list(old_files.keys()):
                 pass
         # Clean up empty subdirectories we may have created (stop at preset/plugin root)
         parent = dest.parent
-        while parent != prefix and parent.is_dir():
+        while parent != prefix / "drive_c" and parent.is_dir():
             try:
                 parent.rmdir()
                 parent = parent.parent
@@ -339,7 +421,10 @@ reg_adds = []
 reg_dels = []
 new_fonts = {}
 
-for key, (src, fname) in desired_fonts.items():
+# Only fonts installed in C:\windows\Fonts are registered.
+for key, (src, fname, system_copy) in desired_fonts.items():
+    if not system_copy:
+        continue
     prev = old_fonts.get(key)
     win_font_dest = win_fonts_dir / fname
     st = src.stat()
@@ -364,7 +449,7 @@ for key, (src, fname) in desired_fonts.items():
         }
 
 for key, prev in old_fonts.items():
-    if key not in desired_fonts:
+    if key not in new_fonts:
         rname = prev.get("reg_name")
         if rname:
             reg_dels.append(rname)
@@ -389,12 +474,15 @@ if reg_adds or reg_dels:
         reg_tmp = tf.name
     try:
         win_reg = subprocess.check_output(["winepath", "-w", reg_tmp], text=True).strip()
-        subprocess.run(
+        imported = subprocess.run(
             ["wine", "reg", "import", win_reg],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             check=False,
-        )
+        ).returncode == 0
+        if not imported:
+            print("warning: could not update the font registry; will retry next time", file=sys.stderr)
+            new_fonts = old_fonts
     finally:
         try:
             os.unlink(reg_tmp)
@@ -402,7 +490,7 @@ if reg_adds or reg_dels:
             pass
 
 # Save manifest only if changed or missing
-new_manifest = {"files": new_files, "fonts": new_fonts}
+new_manifest = {"files": new_files, "fonts": new_fonts, "scan": new_scan}
 if new_manifest != manifest or not manifest_path.is_file():
     manifest_path.write_text(json.dumps(new_manifest, indent=2, sort_keys=True), encoding="utf-8")
 

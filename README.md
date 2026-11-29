@@ -75,12 +75,14 @@ sudo modprobe ntsync
 
 ### What the launcher does for speed
 
+All of it together, against the previous build (six alternating launches each, medians): first window `6.3 → 5.1 s`, usable `16.7 → 15.3 s`, idle CPU `9.2% → 3.1%` of one core, processes left after quitting `13 → 0`.
+
 `photoshop-cl photoshop` applies these automatically. Each has an environment variable to turn it off.
 
 | Behaviour | Effect measured (Ryzen 5 7600, RTX 4070 SUPER, 899 synced fonts) | Opt out |
 |---|---|---|
 | Synced fonts live in Adobe's shared font folder, which Wine does not scan in every process. Fonts that clash with a different host font are also installed system-wide. | Usable window `15.4 → 14.6 s`; all 1,785 font styles render pixel-identically | `PSCL_FONTS_SYSTEMWIDE=1` |
-| Game controller and raw HID input are off. Pen tablets use XInput and are unaffected. | Idle CPU `7.5% → 0.3–2.9%` of one core with a DualSense connected | `PSCL_GAMEPADS=1` |
+| Game controller and raw HID input are off. Pen tablets use XInput and are unaffected. | Removes Wine's idle input polling (about 5% of one core with a DualSense connected) | `PSCL_GAMEPADS=1` |
 | 10 s after Photoshop closes, leftover Adobe helpers and Wine services are stopped, unless something else is open in the prefix. | Frees about 560 MB and 13 processes | `PSCL_KEEP_BACKGROUND=1` (`PSCL_EXIT_GRACE=seconds` changes the delay) |
 
 ### 5. Package a Portable Release Tarball

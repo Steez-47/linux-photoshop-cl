@@ -21,9 +21,10 @@ Commands:
   photoshop [files]        Launch installed Adobe Photoshop (latest version by default)
   run <exe> [args]         Run any Windows executable in the prefix
   fix-signin               Disable blank-white CEF licensing helper so Adobe uses system browser/IE
+  sync-assets [--dir DIR]  Sync Fonts, Textures, Brushes, Presets & Plug-ins 1:1 from ~/Documents/Photoshop
   doctor                   Check ntsync, Vulkan GPU, D3D12, CUDA, OpenCL, and prefix health
   gpu-test                 Run DirectML/D3D12/CUDA/OpenCL/heap probe + Photoshop sniffer.exe
-  desktop                  Install KDE/GNOME .desktop launcher for installed Adobe Photoshop
+  desktop                  Install application menu entry + Desktop shortcut with Photoshop icon
   winecfg                  Open winecfg for the prefix
   kill|off                 Stop all Wine processes in the prefix (wineserver -k)
   shell                    Drop into a subshell with our Wine runtime in PATH
@@ -146,6 +147,10 @@ case "$cmd" in
     # Ensure CEF licensing helper stays disabled (Adobe installers/updates can restore it)
     use_ie_licensing || true
     ensure_adobe_core_fonts
+    # Sync user Fonts, Textures, Brushes, Presets & Plug-ins 1:1 from ~/Documents/Photoshop
+    if [ -x "$ROOT/scripts/sync-assets.sh" ]; then
+      "$ROOT/scripts/sync-assets.sh" --quiet || true
+    fi
     # Only enable X11 WinTab stylus mode when running under X11/XWayland
     if [ "${PSCL_DISPLAY:-auto}" != "wayland" ] && [ -n "${DISPLAY:-}" ]; then
       ensure_photoshop_wintab "$(basename "$(dirname "$exe")")"
@@ -214,24 +219,62 @@ case "$cmd" in
     fi
     exit "$rc"
     ;;
+  sync-assets)
+    exec "$ROOT/scripts/sync-assets.sh" "$@"
+    ;;
   desktop)
     apps_dir="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+    icons_base="${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor"
+    desktop_dir="$(xdg-user-dir DESKTOP 2>/dev/null || echo "$HOME/Desktop")"
     mkdir -p "$apps_dir"
+
+    icon_name="photoshop-cl"
+    ps_exe="$(find_photoshop_exe || true)"
+    icon_installed=0
+    if [ -n "$ps_exe" ] && command -v wrestool >/dev/null 2>&1 && command -v icotool >/dev/null 2>&1; then
+      tmp_ico="$(mktemp -d)"
+      if wrestool -x --type=14 --name=1000 "$ps_exe" -o "$tmp_ico/ps.ico" 2>/dev/null &&
+         icotool -x -o "$tmp_ico" "$tmp_ico/ps.ico" 2>/dev/null; then
+        for png in "$tmp_ico"/ps_*_*x*x*.png; do
+          [ -f "$png" ] || continue
+          dim="$(basename "$png" | sed -nE 's/.*_([0-9]+x[0-9]+)x[0-9]+\.png/\1/p')"
+          [ -n "$dim" ] || continue
+          mkdir -p "$icons_base/$dim/apps"
+          cp -f "$png" "$icons_base/$dim/apps/$icon_name.png"
+          icon_installed=1
+        done
+      fi
+      rm -rf "$tmp_ico"
+    fi
+    if [ "$icon_installed" -eq 0 ] && [ -f "$ROOT/assets/icon.svg" ]; then
+      mkdir -p "$icons_base/scalable/apps"
+      cp -f "$ROOT/assets/icon.svg" "$icons_base/scalable/apps/$icon_name.svg"
+    fi
+    gtk-update-icon-cache -f -t "$icons_base" 2>/dev/null || true
+
     escaped_root="${ROOT//\\/\\\\}"
     escaped_root="${escaped_root//\"/\\\"}"
-    cat > "$apps_dir/photoshop-cl.desktop" <<DEOF
-[Desktop Entry]
+    entry_content="[Desktop Entry]
 Type=Application
-Name=Adobe Photoshop (Photoshop-CL)
+Name=Adobe Photoshop
 Comment=Adobe Photoshop via linux-photoshop-cl Wine fork
-Exec="$escaped_root/bin/photoshop-cl" photoshop %F
+Exec=\"$escaped_root/bin/photoshop-cl\" photoshop %F
+Icon=$icon_name
 Terminal=false
+StartupNotify=true
 Categories=Graphics;2DGraphics;RasterGraphics;
 MimeType=image/vnd.adobe.photoshop;image/png;image/jpeg;image/tiff;
-StartupWMClass=adobe-photoshop
-DEOF
+StartupWMClass=photoshop.exe"
+
+    printf '%s\n' "$entry_content" > "$apps_dir/photoshop-cl.desktop"
     update-desktop-database "$apps_dir" 2>/dev/null || true
     echo "Installed desktop entry: $apps_dir/photoshop-cl.desktop"
+
+    if [ "${1:-}" != "--no-desktop-icon" ] && [ -d "$desktop_dir" ]; then
+      printf '%s\n' "$entry_content" > "$desktop_dir/Adobe Photoshop.desktop"
+      chmod +x "$desktop_dir/Adobe Photoshop.desktop"
+      echo "Installed Desktop icon:  $desktop_dir/Adobe Photoshop.desktop"
+    fi
     ;;
   winecfg)
     exec wine winecfg "$@"

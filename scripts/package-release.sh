@@ -24,7 +24,8 @@ cp -a "$PSCL_RUNTIME" "$STAGE/runtime"
 cp -a "$ROOT/bin" "$ROOT/config" "$ROOT/shims" "$ROOT/tools" "$STAGE/"
 mkdir -p "$STAGE/scripts"
 cp -a "$ROOT/scripts/fetch-deps.sh" "$ROOT/scripts/setup-prefix.sh" \
-      "$ROOT/scripts/register-fonts.sh" "$ROOT/scripts/selawik-as-segoe.py" "$STAGE/scripts/"
+      "$ROOT/scripts/register-fonts.sh" "$ROOT/scripts/selawik-as-segoe.py" \
+      "$ROOT/scripts/sync-assets.sh" "$STAGE/scripts/"
 if [ -d "$PSCL_HOME/deps/pscl-gpu/x64" ]; then
   cp -a "$PSCL_HOME/deps/pscl-gpu/x64/"* "$STAGE/lib/pscl-gpu/x64/"
 fi

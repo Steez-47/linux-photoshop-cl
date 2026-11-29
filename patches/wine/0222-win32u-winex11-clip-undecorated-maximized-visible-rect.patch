@@ -1,0 +1,137 @@
+From: linux-photoshop-cl
+Subject: [PATCH] win32u, winex11: Clip undecorated/shaped maximized visible rect to monitor work area.
+
+When a top-level window is maximized, Windows inflates the window rect by the resize
+frame (SM_CXSIZEFRAME) so its borders hang off-screen, and DWM clips the visible
+portion to the monitor's maximized work area. For undecorated, custom-frame, or shaped
+maximized windows (such as Photoshop's main window, which sets a window region on
+maximize), win32u previously returned the unclipped window rect, causing the window to
+overhang adjacent monitors and shift by the frame thickness.
+
+Clip undecorated/shaped maximized windows to the monitor's maximized rect in
+get_visible_rect(), offset surface shape regions by (window - visible) in
+update_surface_region(), and teach winex11's get_mwm_decorations() to check shaped,
+Decorated registry mode, and custom-frame client overlap so it does not re-enable WM
+titlebars when the visible rect is clipped.
+
+---
+diff --git a/dlls/win32u/window.c b/dlls/win32u/window.c
+index 322c2a5..06a8aba 100644
+--- a/dlls/win32u/window.c
++++ b/dlls/win32u/window.c
+@@ -2204,6 +2204,7 @@ static void update_surface_region( HWND hwnd )
+     if (get_window_region( hwnd, FALSE, &shape, &visible )) goto done;
+     if (shape)
+     {
++        NtGdiOffsetRgn( shape, win->rects.window.left - visible.left, win->rects.window.top - visible.top );
+         region = NtGdiCreateRectRgn( 0, 0, visible.right - visible.left, visible.bottom - visible.top );
+         NtGdiCombineRgn( shape, shape, region, RGN_AND );
+         if (win->dwExStyle & WS_EX_LAYOUTRTL) NtUserMirrorRgn( hwnd, shape );
+@@ -2234,10 +2235,11 @@ static RECT get_visible_rect( HWND hwnd, BOOL shaped, UINT style, UINT ex_style,
+     RECT visible_rect, rect = {0};
+ 
+     if (get_present_rect( hwnd, &rect, get_thread_dpi() )) return rect;
+-    if (IsRectEmpty( &rects->window ) || EqualRect( &rects->window, &rects->client ) || shaped || decorated_mode == DECORATED_NONE) return rects->window;
+-    if (decorated_mode == DECORATED_OWNED && !get_window_relative( hwnd, GW_OWNER )) return rects->window;
+-    if (!user_driver->pGetWindowStyleMasks( hwnd, style, ex_style, &style_mask, &ex_style_mask )) return rects->window;
+-    if (!adjust_window_rect( &rect, style & style_mask, FALSE, ex_style & ex_style_mask, round_dpi( dpi ) )) return rects->window;
++    if (IsRectEmpty( &rects->window )) return rects->window;
++    if (shaped || EqualRect( &rects->window, &rects->client ) || decorated_mode == DECORATED_NONE) goto undecorated;
++    if (decorated_mode == DECORATED_OWNED && !get_window_relative( hwnd, GW_OWNER )) goto undecorated;
++    if (!user_driver->pGetWindowStyleMasks( hwnd, style, ex_style, &style_mask, &ex_style_mask )) goto undecorated;
++    if (!adjust_window_rect( &rect, style & style_mask, FALSE, ex_style & ex_style_mask, round_dpi( dpi ) )) goto undecorated;
+ 
+     visible_rect = rects->window;
+     visible_rect.left   -= rect.left;
+@@ -2250,11 +2252,29 @@ static RECT get_visible_rect( HWND hwnd, BOOL shaped, UINT style, UINT ex_style,
+     /* if client rect extends into non-visible area, use the full window rect */
+     if (rects->client.top < visible_rect.top || rects->client.left < visible_rect.left ||
+         rects->client.bottom > visible_rect.bottom || rects->client.right > visible_rect.right)
+-        visible_rect = rects->window;
++        goto undecorated;
+ 
+     TRACE( "hwnd %p, rects %s, style %#x, ex_style %#x -> visible_rect %s\n", hwnd,
+            debugstr_window_rects( rects ), style, ex_style, wine_dbgstr_rect( &visible_rect ) );
+     return visible_rect;
++
++undecorated:
++    visible_rect = rects->window;
++    /* Maximized Win32 windows overhang the monitor work area by SM_CXSIZEFRAME so their resize
++     * borders sit off-screen and DWM clips them to the monitor. Clip the visible rect here too
++     * so undecorated/custom-frame maximized windows (e.g. Photoshop) fit their monitor cleanly
++     * without spilling onto adjacent monitors or shifting by the frame thickness. */
++    if ((style & WS_MAXIMIZE) && !(style & WS_CHILD))
++    {
++        MONITORINFO mon_info = monitor_info_from_rect( rects->window, get_thread_dpi() );
++        RECT rc_max = ((style & WS_MAXIMIZEBOX) && (style & WS_CAPTION) == WS_CAPTION) ?
++                      mon_info.rcWork : mon_info.rcMonitor;
++        RECT clipped;
++
++        if (intersect_rect( &clipped, &visible_rect, &rc_max ) && !IsRectEmpty( &clipped ))
++            visible_rect = clipped;
++    }
++    return visible_rect;
+ }
+ 
+ 
+diff --git a/dlls/winex11.drv/window.c b/dlls/winex11.drv/window.c
+index d3a7c0f..ca6ab8e 100644
+--- a/dlls/winex11.drv/window.c
++++ b/dlls/winex11.drv/window.c
+@@ -520,7 +520,11 @@ static unsigned long get_mwm_decorations_for_style( DWORD style, DWORD ex_style
+  */
+ static unsigned long get_mwm_decorations( struct x11drv_win_data *data, DWORD style, DWORD ex_style )
+ {
++    if (data->shaped) return 0;
+     if (EqualRect( &data->rects.window, &data->rects.visible )) return 0;
++    if (decorated_mode == X11DRV_DECORATED_NONE) return 0;
++    if (decorated_mode == X11DRV_DECORATED_OWNED && !NtUserGetWindowRelative( data->hwnd, GW_OWNER )) return 0;
++    if ((style & WS_CAPTION) == WS_CAPTION && data->rects.client.top < data->rects.visible.top) return 0;
+     return get_mwm_decorations_for_style( style, ex_style );
+ }
+ 
+diff --git a/dlls/winex11.drv/x11drv.h b/dlls/winex11.drv/x11drv.h
+index d519fab..7c4aa80 100644
+--- a/dlls/winex11.drv/x11drv.h
++++ b/dlls/winex11.drv/x11drv.h
+@@ -488,7 +488,15 @@ extern BOOL use_primary_selection;
+ extern BOOL use_system_cursors;
+ extern BOOL grab_fullscreen;
+ extern BOOL usexcomposite;
++enum x11drv_decorated_mode
++{
++    X11DRV_DECORATED_NONE,
++    X11DRV_DECORATED_ALL,
++    X11DRV_DECORATED_OWNED,
++};
++
+ extern BOOL managed_mode;
++extern enum x11drv_decorated_mode decorated_mode;
+ extern BOOL private_color_map;
+ extern int primary_monitor;
+ extern int copy_default_colors;
+diff --git a/dlls/winex11.drv/x11drv_main.c b/dlls/winex11.drv/x11drv_main.c
+index b14d4d1..6aff247 100644
+--- a/dlls/winex11.drv/x11drv_main.c
++++ b/dlls/winex11.drv/x11drv_main.c
+@@ -73,6 +73,7 @@ BOOL use_primary_selection = FALSE;
+ BOOL use_system_cursors = TRUE;
+ BOOL grab_fullscreen = FALSE;
+ BOOL managed_mode = TRUE;
++enum x11drv_decorated_mode decorated_mode = X11DRV_DECORATED_ALL;
+ BOOL private_color_map = FALSE;
+ int primary_monitor = 0;
+ BOOL client_side_graphics = TRUE;
+@@ -453,6 +454,12 @@ static void setup_options(void)
+     if (!get_config_key( hkey, appkey, "Managed", buffer, sizeof(buffer) ))
+         managed_mode = IS_OPTION_TRUE( buffer[0] );
+ 
++    if (!get_config_key( hkey, appkey, "Decorated", buffer, sizeof(buffer) ))
++    {
++        if (buffer[0] == 'o' || buffer[0] == 'O') decorated_mode = X11DRV_DECORATED_OWNED;
++        else decorated_mode = IS_OPTION_TRUE( buffer[0] ) ? X11DRV_DECORATED_ALL : X11DRV_DECORATED_NONE;
++    }
++
+     if (!get_config_key( hkey, appkey, "UseEGL", buffer, sizeof(buffer) ))
+         use_egl = IS_OPTION_TRUE( buffer[0] );
+ 

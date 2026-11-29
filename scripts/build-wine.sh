@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Build our Wine fork (in ./wine) and install it into $PSCL_RUNTIME.
-# Usage: scripts/build-wine.sh [--clean] [--jobs N] [--prefix DIR]
+# Usage: scripts/build-wine.sh [--clean] [--jobs N] [--prefix DIR] [--debug-symbols]
+# Installed binaries are stripped (about 1.3 GB smaller, in the runtime and again in each
+# prefix); the build tree keeps its symbols. --debug-symbols installs them unstripped.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -8,6 +10,7 @@ source "$ROOT/bin/env.sh"
 
 JOBS="$(nproc)"
 CLEAN=0
+STRIP_FLAGS="-s"
 PREFIX="$PSCL_RUNTIME"
 
 while [ $# -gt 0 ]; do
@@ -15,8 +18,9 @@ while [ $# -gt 0 ]; do
     --clean) CLEAN=1; shift ;;
     --jobs|-j) JOBS="$2"; shift 2 ;;
     --prefix) PREFIX="$2"; shift 2 ;;
+    --debug-symbols) STRIP_FLAGS=""; shift ;;
     [0-9]*) JOBS="$1"; shift ;;
-    *) echo "Usage: $0 [--clean] [--jobs N] [--prefix DIR]" >&2; exit 1 ;;
+    *) echo "Usage: $0 [--clean] [--jobs N] [--prefix DIR] [--debug-symbols]" >&2; exit 1 ;;
   esac
 done
 
@@ -66,7 +70,7 @@ echo "==> Building Wine fork with $JOBS jobs..."
 make -j"$JOBS"
 
 echo "==> Installing Wine fork to $PREFIX..."
-make install -j"$JOBS"
+make install -j"$JOBS" INSTALL_PROGRAM_FLAGS="$STRIP_FLAGS"
 [ -e "$PREFIX/bin/wine64" ] || ln -s wine "$PREFIX/bin/wine64"
 
 echo "==> Built: $("$PREFIX/bin/wine" --version)"

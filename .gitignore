@@ -10,3 +10,6 @@ lib/
 # The full Wine git fork lives in /wine/ as its own git repository
 # (kept separate from the top-level wrapper repo so top-level git status stays instant)
 /wine/
+
+# Share only the project launcher icon, not generated screenshots.
+!assets/launcher-icon.png

@@ -69,13 +69,23 @@ sudo modprobe ntsync
 ./bin/photoshop-cl doctor
 ./bin/photoshop-cl gpu-test
 
-# Install the application menu entry and Desktop shortcut:
+# Install the application menu entry, Desktop shortcut, and Desktop "Photoshop" folder:
 ./bin/photoshop-cl desktop
 ```
 
+### Fonts, plug-ins and other assets
+
+Fonts installed on your Linux system (anything `fc-list` shows) are available in Photoshop without copying.
+
+`photoshop-cl desktop` puts a `Photoshop` folder on your Desktop (a link to `~/Documents/Photoshop`). Drop plug-ins in `Plug-ins/`, brushes in `Brushes/`, and so on; the folder's `README.txt` lists them all. They are copied into every installed Photoshop version at the next launch, or immediately with `photoshop-cl sync-assets`. Removing a file there removes the copy. `.zxp`, `.ccx` and `.zip` packages and `.exe` installers are not handled by the sync.
+
 ### What the launcher does for speed
 
-All of it together, against the previous build (six alternating launches each, medians): first window `6.3 → 5.1 s`, usable `16.7 → 15.3 s`, idle CPU `9.2% → 3.1%` of one core, processes left after quitting `13 → 0`.
+Photoshop 2026 on XWayland reached the splash screen in **3.82 s** (previously 5.70 s) and mapped its main window in **10.21 s** (previously 13.43 s). These are medians from three alternating launches per build on the same cloned prefix with Wine stopped between runs. Window appearance does not measure when every tool is ready.
+
+The shared DirectWrite factory now reuses font collections. The launcher starts Wine and printer discovery during asset sync. Set `PSCL_PRIME_PRINT=0` to run discovery at the usual time. The Layers panel popup also respects Photoshop’s exclusion rectangle so releasing the opening click leaves the adjustment menu open.
+
+Earlier launcher measurements, against the previous build (six alternating launches each, medians): first window `6.3 → 5.1 s`, usable `16.7 → 15.3 s`, idle CPU `9.2% → 3.1%` of one core, processes left after quitting `13 → 0`.
 
 `photoshop-cl photoshop` applies these automatically. Each has an environment variable to turn it off.
 

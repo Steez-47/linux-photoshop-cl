@@ -24,7 +24,7 @@ Commands:
   sync-assets [--dir DIR]  Sync Fonts, Textures, Brushes, Presets & Plug-ins 1:1 from ~/Documents/Photoshop
   doctor                   Check ntsync, Vulkan GPU, D3D12, CUDA, OpenCL, and prefix health
   gpu-test                 Run DirectML/D3D12/CUDA/OpenCL/heap probe + Photoshop sniffer.exe
-  desktop                  Install application menu entry + Desktop shortcut with Photoshop icon
+  desktop                  Install menu entry, Desktop shortcut, and Desktop "Photoshop" assets folder
   winecfg                  Open winecfg for the prefix
   kill|off                 Stop all Wine processes in the prefix (wineserver -k)
   shell                    Drop into a subshell with our Wine runtime in PATH
@@ -192,6 +192,10 @@ case "$cmd" in
     use_ie_licensing || true
     ensure_adobe_core_fonts
     configure_controllers || true
+    # Run printer discovery in parallel. Older runtimes work without the helper.
+    if [ "${PSCL_PRIME_PRINT:-1}" = 1 ] && [ -f "$PSCL_RUNTIME/bin/pscl-prime-print.exe" ]; then
+      wine "$PSCL_RUNTIME/bin/pscl-prime-print.exe" </dev/null >/dev/null 2>&1 &
+    fi
     # Sync user Fonts, Textures, Brushes, Presets & Plug-ins 1:1 from ~/Documents/Photoshop
     if [ -x "$ROOT/scripts/sync-assets.sh" ]; then
       "$ROOT/scripts/sync-assets.sh" --quiet || true
@@ -322,6 +326,21 @@ StartupWMClass=photoshop.exe"
       printf '%s\n' "$entry_content" > "$desktop_dir/Adobe Photoshop.desktop"
       chmod +x "$desktop_dir/Adobe Photoshop.desktop"
       echo "Installed Desktop icon:  $desktop_dir/Adobe Photoshop.desktop"
+    fi
+
+    # A "Photoshop" folder on the Desktop that opens the synced assets folder.
+    if [ "${1:-}" != "--no-desktop-icon" ] && [ -d "$desktop_dir" ]; then
+      assets_dir="${PSCL_ASSETS_DIR:-$HOME/Documents/Photoshop}"
+      link="$desktop_dir/Photoshop"
+      "$ROOT/scripts/sync-assets.sh" --quiet --dir "$assets_dir"
+      if [ "$link" -ef "$assets_dir" ]; then
+        echo "Desktop assets folder:   $link"
+      elif [ -e "$link" ] || [ -L "$link" ]; then
+        echo "warning: $link already exists; left it alone (assets folder is $assets_dir)" >&2
+      else
+        ln -s "$(realpath "$assets_dir")" "$link"
+        echo "Desktop assets folder:   $link -> $assets_dir"
+      fi
     fi
     ;;
   winecfg)

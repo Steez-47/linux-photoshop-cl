@@ -73,4 +73,8 @@ echo "==> Installing Wine fork to $PREFIX..."
 make install -j"$JOBS" INSTALL_PROGRAM_FLAGS="$STRIP_FLAGS"
 [ -e "$PREFIX/bin/wine64" ] || ln -s wine "$PREFIX/bin/wine64"
 
+# The launcher can overlap Wine startup and CUPS discovery with asset sync.
+x86_64-w64-mingw32-gcc -Os -s -mwindows -nostdlib -Wl,-e,start \
+  "$ROOT/tools/prime-print.c" -lkernel32 -o "$PREFIX/bin/pscl-prime-print.exe"
+
 echo "==> Built: $("$PREFIX/bin/wine" --version)"

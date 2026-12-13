@@ -1,0 +1,102 @@
+diff --git a/dlls/dwrite/main.c b/dlls/dwrite/main.c
+index c04e784..1480641 100644
+--- a/dlls/dwrite/main.c
++++ b/dlls/dwrite/main.c
+@@ -649,6 +649,7 @@ static void factory_cleanup_fontset(struct dwritefactory *factory)
+
+     for (i = 0; i < factory->system_set.count; ++i)
+         release_fontset_entry(factory->system_set.entries[i]);
++    free(factory->system_set.entries);
+     memset(&factory->system_set, 0, sizeof(factory->system_set));
+ }
+
+@@ -724,6 +725,32 @@ static struct collectionloader *factory_get_collection_loader(struct dwritefacto
+     return found;
+ }
+
++static void get_system_fonts_mtime(FILETIME *mtime);
++
++static void invalidate_shared_collections(struct dwritefactory *factory)
++{
++    unsigned int i;
++
++    if (&factory->IDWriteFactory7_iface != shared_factory) return;
++    for (i = 0; i < ARRAY_SIZE(factory->system_collections); ++i)
++    {
++        IDWriteFontCollection *collection = factory->system_collections[i];
++        factory->system_collections[i] = NULL;
++        if (collection) IDWriteFontCollection_Release(collection);
++    }
++}
++
++static void check_system_fonts(struct dwritefactory *factory)
++{
++    FILETIME timestamp;
++
++    get_system_fonts_mtime(&timestamp);
++    EnterCriticalSection(&factory->cs);
++    if (CompareFileTime(&timestamp, &factory->system_set.timestamp) > 0)
++        invalidate_shared_collections(factory);
++    LeaveCriticalSection(&factory->cs);
++}
++
+ static HRESULT factory_get_system_collection(struct dwritefactory *factory,
+         DWRITE_FONT_FAMILY_MODEL family_model, REFIID riid, void **out)
+ {
+@@ -738,6 +765,28 @@ static HRESULT factory_get_system_collection(struct dwritefactory *factory,
+         return E_INVALIDARG;
+     }
+
++    /* The shared factory lives until DLL unload. Keep one reference per
++     * family model so successive text formats don't rebuild every family.
++     * An isolated factory would form a reference cycle here. */
++    if (&factory->IDWriteFactory7_iface == shared_factory)
++    {
++        EnterCriticalSection(&factory->cs);
++        collection = factory->system_collections[family_model];
++        if (!collection)
++        {
++            hr = get_system_fontcollection(shared_factory, family_model, &collection);
++            if (FAILED(hr))
++            {
++                LeaveCriticalSection(&factory->cs);
++                return hr;
++            }
++            factory->system_collections[family_model] = collection;
++        }
++        hr = IDWriteFontCollection_QueryInterface(collection, riid, out);
++        LeaveCriticalSection(&factory->cs);
++        return hr;
++    }
++
+     if (factory->system_collections[family_model])
+         return IDWriteFontCollection_QueryInterface(factory->system_collections[family_model], riid, out);
+
+@@ -809,8 +858,7 @@ static HRESULT WINAPI dwritefactory_GetSystemFontCollection(IDWriteFactory7 *ifa
+
+     TRACE("%p, %p, %d.\n", iface, collection, check_for_updates);
+
+-    if (check_for_updates)
+-        FIXME("checking for system font updates not implemented\n");
++    if (check_for_updates) check_system_fonts(factory);
+
+     return factory_get_system_collection(factory, DWRITE_FONT_FAMILY_MODEL_WEIGHT_STRETCH_STYLE,
+             &IID_IDWriteFontCollection, (void **)collection);
+@@ -1758,6 +1806,7 @@ static HRESULT factory_create_system_fontset(struct dwritefactory *factory, cons
+     WCHAR **paths;
+     HRESULT hr;
+
++    invalidate_shared_collections(factory);
+     factory_cleanup_fontset(factory);
+     factory->system_set.timestamp = *timestamp;
+
+@@ -1856,8 +1905,7 @@ static HRESULT WINAPI dwritefactory3_GetSystemFontCollection(IDWriteFactory7 *if
+     if (include_downloadable)
+         FIXME("remote fonts are not supported\n");
+
+-    if (check_for_updates)
+-        FIXME("checking for system font updates not implemented\n");
++    if (check_for_updates) check_system_fonts(factory);
+
+     return factory_get_system_collection(factory, DWRITE_FONT_FAMILY_MODEL_WEIGHT_STRETCH_STYLE,
+             &IID_IDWriteFontCollection1, (void **)collection);

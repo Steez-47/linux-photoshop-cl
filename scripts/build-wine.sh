@@ -24,14 +24,15 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+for tool in git make gcc flex bison i686-w64-mingw32-gcc x86_64-w64-mingw32-gcc; do
+  command -v "$tool" >/dev/null || { echo "error: Wine build requires $tool" >&2; exit 1; }
+done
+
 SRC="$ROOT/wine"
 BUILD="$PSCL_HOME/build/wine"
 mkdir -p "$PSCL_HOME/build" "$PREFIX"
 
-if [ ! -f "$SRC/configure" ]; then
-  echo "error: Wine fork source not found at $SRC" >&2
-  exit 1
-fi
+"$ROOT/scripts/prepare-wine.sh"
 
 # Ensure OpenCL headers are available for our OpenCL/D3D11 sharing patches.
 if [ -d /usr/include/CL ]; then

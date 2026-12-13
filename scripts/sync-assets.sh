@@ -52,8 +52,9 @@ done
 export PSCL_ASSETS_DIR="$ASSETS_DIR"
 export PSCL_SYNC_QUIET="$QUIET"
 
-python3 - <<'PY'
+python3 -B - <<'PY'
 import filecmp
+from functools import lru_cache
 import json
 import os
 import shutil
@@ -191,13 +192,11 @@ if not (prefix / "system.reg").is_file():
     log(f"==> Prefix not initialized yet ({prefix}); created folder layout at {assets_dir}")
     sys.exit(0)
 
-# Discover installed Photoshop versions in the prefix.
-adobe_prog = prefix / "drive_c" / "Program Files" / "Adobe"
-ps_versions = []
-if adobe_prog.is_dir():
-    for d in sorted(adobe_prog.iterdir()):
-        if d.is_dir() and (d / "Photoshop.exe").is_file():
-            ps_versions.append(d)
+# Keep the full set even when launching a single version. Otherwise the
+# manifest would treat other installations' assets as deleted.
+sys.path.insert(0, os.path.join(os.environ["PSCL_SRC"], "scripts"))
+from photoshop import installations
+ps_versions = sorted({exe.parent for exe in installations(prefix)})
 
 # Discover Wine user profile directories (excluding Public).
 users_root = prefix / "drive_c" / "users"
@@ -375,12 +374,24 @@ copied = 0
 removed = 0
 new_files = {}
 
+prefix_root = prefix.resolve()
+
+@lru_cache(maxsize=None)
+def inside_prefix(directory):
+    return prefix_root in directory.resolve().parents
+
 # Copy new or updated files
 for dest_str, (src, category) in desired.items():
     st = src.stat()
     meta = {"src": str(src), "size": st.st_size, "mtime_ns": st.st_mtime_ns}
     dest = prefix / dest_str
     prev = old_files.get(dest_str)
+    # A new installation may already ship a preset or plug-in of the same name.
+    # Never take ownership of it or follow a link outside the prefix.
+    if dest.is_symlink() or not inside_prefix(dest.parent):
+        continue
+    if prev is None and dest.exists():
+        continue
     if (
         prev is not None
         and prev.get("size") == meta["size"]
@@ -399,6 +410,8 @@ for dest_str, (src, category) in desired.items():
 for dest_str in list(old_files.keys()):
     if dest_str not in desired:
         dest = prefix / dest_str
+        if not inside_prefix(dest.parent):
+            continue
         if dest.parent == win_fonts_dir and dest.name.lower() in PREFIX_CORE_FONTS:
             continue
         if dest.is_file() or dest.is_symlink():
@@ -427,6 +440,8 @@ for key, (src, fname, system_copy) in desired_fonts.items():
         continue
     prev = old_fonts.get(key)
     win_font_dest = win_fonts_dir / fname
+    if win_font_dest.relative_to(prefix).as_posix() not in new_files:
+        continue
     st = src.stat()
     if (
         prev is not None

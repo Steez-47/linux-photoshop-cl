@@ -31,7 +31,7 @@ for t in winetricks cabextract curl; do
 done
 
 DEPS="$PSCL_HOME/deps"
-if [ ! -d "$DEPS/dxvk-3.1.1" ] || [ ! -d "$DEPS/vkd3d-proton-3.0.1" ] || [ ! -d "$DEPS/nvidia-libs-v1.0.2" ]; then
+if [ ! -d "$DEPS/dxvk-3.1.1" ] || [ ! -d "$DEPS/vkd3d-proton-3.0.1" ] || [ ! -d "$DEPS/nvidia-libs-v1.0.2" ] || [ ! -f "$DEPS/selawik/selawk.ttf" ]; then
   "$ROOT/scripts/fetch-deps.sh"
 fi
 DXVK_DIR="$DEPS/dxvk-3.1.1"
@@ -136,8 +136,8 @@ for d in d3d12 d3d12core; do
 done
 
 # Overlay our custom patched GPU binaries if built via scripts/build-gpu-deps.sh
-GPU="$DEPS/pscl-gpu/x64"
-[ -d "$GPU" ] || GPU="$ROOT/lib/pscl-gpu/x64"
+GPU="$ROOT/lib/pscl-gpu/x64"
+[ -d "$GPU" ] || GPU="$DEPS/pscl-gpu/x64"
 [ -f "$GPU/d3d12core.dll" ] && cp "$GPU/d3d12core.dll" "$SYS/"
 [ -f "$GPU/d3d11.dll" ] && cp "$GPU/d3d11.dll" "$SYS/"
 
@@ -179,11 +179,6 @@ echo "==> Applying Adobe compatibility registry settings..."
 # Windows 11 (24H2 build 26100) globally; Photoshop.exe uses win10 to avoid PS 27 div-by-zero
 wine winecfg /v win11 >/dev/null 2>&1
 wine reg add 'HKCU\Software\Wine\AppDefaults\Photoshop.exe' /v Version /d win10 /f >/dev/null
-
-# Acrobat Protected Mode off (AppContainer not implemented in Wine)
-for v in bProtectedMode bEnableProtectedModeAppContainer; do
-  wine reg add 'HKCU\Software\Adobe\Adobe Acrobat\DC\Privileged' /v "$v" /t REG_DWORD /d 0 /f >/dev/null
-done
 
 # WebView2 / CEF panels (Home screen, UXP/CEP panels, licensing) present through DirectComposition
 # swapchains; only our patched Wine builtin dxgi/d3d11 implement composition swapchains.

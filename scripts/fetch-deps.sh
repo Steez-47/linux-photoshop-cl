@@ -13,7 +13,9 @@ cd "$D"
 fetch_tar() {
   local url="$1" sum="$2"
   local f="${url##*/}"
-  [ "$(cat "$f.ok" 2>/dev/null || true)" = "$sum" ] && return
+  if [[ -d "${f%.tar.*}" && "$(cat "$f.ok" 2>/dev/null || true)" = "$sum" ]]; then
+    return
+  fi
   if [ ! -f "$f" ]; then
     curl -fL --retry 3 -o "$f.part" "$url"
     mv "$f.part" "$f"
@@ -44,6 +46,7 @@ if [ ! -d "$D/selawik" ] || [ -z "$(ls "$D/selawik"/*.ttf 2>/dev/null || true)" 
   mkdir -p "$D/selawik"
   curl -fL --retry 3 -o "$D/Selawik_Release.zip.part" \
     https://github.com/microsoft/Selawik/releases/download/1.01/Selawik_Release.zip
+  echo "3f62c51e05e3b5a1e6241cf92a371f0be2ea1183aa87b30718bbd40832a8d423  Selawik_Release.zip.part" | sha256sum -c --quiet
   mv "$D/Selawik_Release.zip.part" "$D/Selawik_Release.zip"
   unzip -qo -j "$D/Selawik_Release.zip" '*.ttf' -d "$D/selawik"
   rm -f "$D/Selawik_Release.zip"

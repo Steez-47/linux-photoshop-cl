@@ -1,0 +1,17 @@
+name: Compatibility checks
+on: [push, pull_request]
+permissions:
+  contents: read
+
+jobs:
+  launcher:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check shell syntax
+        run: |
+          for script in bin/* scripts/*.sh; do bash -n "$script"; done
+      - name: Check the launcher and runtime packaging
+        run: python3 -B -m unittest discover -s tests -v
+      - name: Reconstruct patched Wine from the pinned release
+        run: ./scripts/prepare-wine.sh

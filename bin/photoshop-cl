@@ -13,12 +13,14 @@ Global options:
   --wayland          Force native Wayland backend (winewayland.drv)
   --x11              Force X11/XWayland backend (winex11.drv)
   --prefix DIR       Override WINEPREFIX
+  --version ID       Select Photoshop by year, version, folder name or path from versions
 
 Commands:
   build [--clean]          Build our Wine fork and patched GPU stack
   setup [opts]             Create/refresh prefix (DXVK, vkd3d-proton, d3d12shim, CUDA, fonts)
   install [--silent] <exe> Run an Adobe/Photoshop installer (e.g. Set-up.exe) inside the prefix
-  photoshop [files]        Launch installed Adobe Photoshop (latest version by default)
+  versions                 List installed Photoshop copies (* marks the selection)
+  photoshop [files]        Launch the selected Photoshop (newest dated stable by default)
   run <exe> [args]         Run any Windows executable in the prefix
   fix-signin               Disable blank-white CEF licensing helper so Adobe uses system browser/IE
   sync-assets [--dir DIR]  Sync Fonts, Textures, Brushes, Presets & Plug-ins 1:1 from ~/Documents/Photoshop
@@ -31,11 +33,13 @@ Commands:
 EOF
 }
 
+version=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --wayland) export PSCL_DISPLAY=wayland; unset DISPLAY; shift ;;
     --x11)     export PSCL_DISPLAY=x11; unset WAYLAND_DISPLAY; shift ;;
-    --prefix)  export WINEPREFIX="$2"; shift 2 ;;
+    --prefix)  WINEPREFIX="$(realpath -m -- "${2:?missing prefix directory}")"; shift 2 ;;
+    --version) version="${2:?missing Photoshop version}"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *) break ;;
   esac
@@ -43,6 +47,24 @@ done
 
 cmd="${1:-help}"
 shift || true
+case "$cmd" in
+  photoshop|ps|versions|doctor|desktop|gpu-test)
+    if [ "${1:-}" = --version ]; then
+      version="${2:?missing Photoshop version}"
+      shift 2
+    fi ;;
+  *) if [ -n "$version" ]; then
+       echo "error: --version applies to photoshop, versions, doctor, desktop or gpu-test" >&2
+       exit 2
+     fi ;;
+esac
+
+require_runtime() {
+  if [ ! -x "$PSCL_RUNTIME/bin/wine" ]; then
+    echo "error: missing Wine runtime at $PSCL_RUNTIME. Run photoshop-cl build first." >&2
+    exit 1
+  fi
+}
 
 use_ie_licensing() {
   # Adobe's Chromium licensing window (adobe_licensing_wf.exe) renders blank white under Wine
@@ -61,9 +83,15 @@ use_ie_licensing() {
 ensure_adobe_core_fonts() {
   local d="$WINEPREFIX/drive_c/Program Files/Common Files/Adobe/Fonts"
   [ -f "$d/MyriadPro-Regular.otf" ] && return
-  find "$WINEPREFIX/drive_c/Program Files/Adobe" -path '*/Required/Fonts/*' \
-    \( -iname 'MyriadPro-*.otf' -o -iname 'MinionPro-*.otf' \) 2>/dev/null |
-    while read -r f; do mkdir -p "$d"; cp -n "$f" "$d/"; done
+  local base f
+  for base in "$WINEPREFIX/drive_c/Program Files"{," (x86)"}/Adobe; do
+    [ -d "$base" ] || continue
+    while IFS= read -r -d '' f; do
+      mkdir -p "$d"
+      [ -e "$d/${f##*/}" ] || cp "$f" "$d/"
+    done < <(find "$base" -path '*/Required/Fonts/*' -type f \
+      \( -iname 'MyriadPro-*.otf' -o -iname 'MinionPro-*.otf' \) -print0)
+  done
 }
 
 ensure_photoshop_wintab() {
@@ -126,14 +154,16 @@ configure_controllers() {
   prefix_has_foreground_apps || { wineserver -k && wineserver -w; } 2>/dev/null || true
 }
 
-find_photoshop_exe() {
-  local adobe_dir="$WINEPREFIX/drive_c/Program Files/Adobe"
-  [ -d "$adobe_dir" ] || return 0
-  find "$adobe_dir" -maxdepth 3 -iname 'Photoshop.exe' 2>/dev/null | sort -V | tail -n 1 || true
+photoshop_installations() {
+  python3 "$ROOT/scripts/photoshop.py" "$1" "$version"
 }
 
 case "$cmd" in
+  versions)
+    photoshop_installations list
+    ;;
   build)
+    [ -x "$ROOT/scripts/build-wine.sh" ] || { echo "error: build requires a source checkout" >&2; exit 1; }
     "$ROOT/scripts/build-wine.sh" "$@"
     "$ROOT/scripts/fetch-deps.sh"
     "$ROOT/scripts/build-gpu-deps.sh"
@@ -149,6 +179,7 @@ case "$cmd" in
     fi
     ;;
   install)
+    require_runtime
     SILENT_FLAG=""
     if [ "${1:-}" = "--silent" ]; then
       SILENT_FLAG="--silent=1"
@@ -182,12 +213,13 @@ case "$cmd" in
     exit "$rc"
     ;;
   photoshop|ps)
-    exe="$(find_photoshop_exe)"
+    exe="$(photoshop_installations select)"
     if [ -z "$exe" ]; then
-      echo "error: Photoshop.exe not found in $WINEPREFIX/drive_c/Program Files/Adobe" >&2
+      echo "error: Photoshop.exe not found in the Adobe installation folders in $WINEPREFIX" >&2
       echo "Run: photoshop-cl install /path/to/Set-up.exe" >&2
       exit 1
     fi
+    require_runtime
     # Ensure CEF licensing helper stays disabled (Adobe installers/updates can restore it)
     use_ie_licensing || true
     ensure_adobe_core_fonts
@@ -218,12 +250,14 @@ case "$cmd" in
     exit "$rc"
     ;;
   run)
+    require_runtime
     [ $# -ge 1 ] || { echo "error: pass executable to run" >&2; exit 1; }
     exec wine "$@"
     ;;
   doctor)
     echo "=== linux-photoshop-cl doctor ==="
-    echo "Runtime:     $PSCL_RUNTIME ($(wine --version 2>/dev/null || echo 'NOT BUILT'))"
+    echo "Launcher:    v$(<"$ROOT/VERSION")"
+    echo "Runtime:     $PSCL_RUNTIME ($("$PSCL_RUNTIME/bin/wine" --version 2>/dev/null || echo 'NOT BUILT'))"
     echo "Prefix:      $WINEPREFIX ($([ -f "$WINEPREFIX/system.reg" ] && echo 'initialized' || echo 'not initialized'))"
     echo "Kernel sync: $([ -r /dev/ntsync ] && echo 'ntsync READY (/dev/ntsync)' || echo 'ntsync unavailable (run: sudo modprobe ntsync)')"
     echo "Large heap:  NEUTRON_HEAP_LARGE_CACHE=${NEUTRON_HEAP_LARGE_CACHE:-0}"
@@ -243,16 +277,19 @@ case "$cmd" in
         [ -f "$SYS/$f" ] && echo "  [OK] $f ($(stat -c %s "$SYS/$f") bytes)" || echo "  [--] $f (missing)"
       done
       echo "Segoe UI:    $([ -f "$WINEPREFIX/drive_c/windows/Fonts/segoeui.ttf" ] && echo 'installed' || echo 'MISSING')"
-      cef_wf="$(find "$WINEPREFIX/drive_c" -maxdepth 6 -name 'adobe_licensing_wf.exe' 2>/dev/null | head -n 1 || true)"
-      echo "Sign-in fix: $([ -z "$cef_wf" ] && echo 'OK (IE/browser fallback active)' || echo 'WARNING: CEF adobe_licensing_wf.exe present (run: photoshop-cl fix-signin)')"
-      ps_exe="$(find_photoshop_exe || true)"
-      echo "Photoshop:   ${ps_exe:-not installed}"
+      cef_wf="$(find "$WINEPREFIX/drive_c" -maxdepth 6 -name 'adobe_licensing_wf.exe*' -print -quit 2>/dev/null || true)"
+      cef_wf="${cef_wf##*/}"
+      echo "Sign-in helper: ${cef_wf:-absent}"
     fi
+    echo "Photoshop installations (* selected):"
+    photoshop_installations list
     ;;
   gpu-test)
+    ps_exe="$(photoshop_installations select)"
+    require_runtime
     rc=0
-    probe="$PSCL_HOME/deps/pscl-gpu/x64/gpu_probe.exe"
-    [ -f "$probe" ] || probe="$ROOT/lib/pscl-gpu/x64/gpu_probe.exe"
+    probe="$ROOT/lib/pscl-gpu/x64/gpu_probe.exe"
+    [ -f "$probe" ] || probe="$PSCL_HOME/deps/pscl-gpu/x64/gpu_probe.exe"
     if [ ! -f "$probe" ] && command -v x86_64-w64-mingw32-gcc >/dev/null 2>&1; then
       mkdir -p "$(dirname "$probe")"
       x86_64-w64-mingw32-gcc -O2 -o "$probe" "$ROOT/tools/gpu_probe/gpu_probe.c" -ldxguid -luuid
@@ -264,10 +301,16 @@ case "$cmd" in
       echo "warning: gpu_probe.exe not built" >&2
       rc=1
     fi
-    ps_exe="$(find_photoshop_exe || true)"
-    if [ -n "$ps_exe" ] && [ -f "$(dirname "$ps_exe")/sniffer.exe" ]; then
-      echo "=== Photoshop sniffer.exe ==="
-      ( cd "$(dirname "$ps_exe")" && WINEDEBUG=-all wine sniffer.exe 2>/dev/null ) || rc=$?
+    if [ -n "$ps_exe" ]; then
+      sniffer="$(find "${ps_exe%/*}" -maxdepth 1 -type f -iname sniffer.exe -print -quit)"
+      if [ -n "$sniffer" ]; then
+        echo "=== $sniffer ==="
+        ( cd "${ps_exe%/*}" && WINEDEBUG=-all wine "${sniffer##*/}" ) || rc=$?
+      else
+        echo "SKIP: no sniffer.exe beside $ps_exe"
+      fi
+    else
+      echo "SKIP: no Photoshop installation found"
     fi
     exit "$rc"
     ;;
@@ -275,13 +318,13 @@ case "$cmd" in
     exec "$ROOT/scripts/sync-assets.sh" "$@"
     ;;
   desktop)
+    ps_exe="$(photoshop_installations select)"
     apps_dir="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
     icons_base="${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor"
     desktop_dir="$(xdg-user-dir DESKTOP 2>/dev/null || echo "$HOME/Desktop")"
     mkdir -p "$apps_dir"
 
     icon_name="photoshop-cl"
-    ps_exe="$(find_photoshop_exe || true)"
     icon_installed=0
     if [ -n "$ps_exe" ] && command -v wrestool >/dev/null 2>&1 && command -v icotool >/dev/null 2>&1; then
       tmp_ico="$(mktemp -d)"
@@ -304,13 +347,23 @@ case "$cmd" in
     fi
     gtk-update-icon-cache -f -t "$icons_base" 2>/dev/null || true
 
-    escaped_root="${ROOT//\\/\\\\}"
-    escaped_root="${escaped_root//\"/\\\"}"
+    launcher=("$ROOT/bin/photoshop-cl" --prefix "$WINEPREFIX")
+    if [ -n "$version" ]; then launcher+=(--version "$version"); fi
+    # Escape each argument for both the desktop entry and Exec quoting rules.
+    desktop_exec="$(python3 - "${launcher[@]}" <<'PY'
+import sys
+def quote(arg):
+    arg = arg.replace('%', '%%')
+    arg = ''.join('\\' + c if c in '\\"$`' else c for c in arg)
+    return '"' + arg.replace('\\', '\\\\') + '"'
+print(' '.join(map(quote, sys.argv[1:])))
+PY
+)"
     entry_content="[Desktop Entry]
 Type=Application
 Name=Adobe Photoshop
 Comment=Adobe Photoshop via linux-photoshop-cl Wine fork
-Exec=\"$escaped_root/bin/photoshop-cl\" photoshop %F
+Exec=$desktop_exec photoshop %F
 Icon=$icon_name
 Terminal=false
 StartupNotify=true
@@ -344,9 +397,11 @@ StartupWMClass=photoshop.exe"
     fi
     ;;
   winecfg)
+    require_runtime
     exec wine winecfg "$@"
     ;;
   kill|off)
+    require_runtime
     wineserver -k || true
     ;;
   shell)

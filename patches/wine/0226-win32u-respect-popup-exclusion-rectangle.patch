@@ -1,0 +1,65 @@
+diff --git a/dlls/win32u/menu.c b/dlls/win32u/menu.c
+index 000dd58..76e2e5b 100644
+--- a/dlls/win32u/menu.c
++++ b/dlls/win32u/menu.c
+@@ -3149,7 +3149,7 @@ static void calc_popup_menu_size( struct menu *menu, UINT max_height )
+ }
+
+ static BOOL show_popup( HWND owner, HMENU hmenu, UINT id, UINT flags,
+-                        int x, int y, INT xanchor, INT yanchor )
++                        int x, int y, INT xanchor, INT yanchor, const RECT *exclude )
+ {
+     struct menu *menu;
+     MONITORINFO info;
+@@ -3199,6 +3199,33 @@ static BOOL show_popup( HWND owner, HMENU hmenu, UINT id, UINT flags,
+     }
+     if (y < info.rcWork.top) y = info.rcWork.top;
+
++    /* Clamping to the work area can put an item under the opening click.
++     * Try both sides of the exclusion rectangle before allowing overlap. */
++    SetRect( &rect, x, y, x + menu->Width, y + menu->Height );
++    if (exclude && intersect_rect( &rect, &rect, exclude ))
++    {
++        BOOL vertical = flags & TPM_VERTICAL;
++        int i;
++
++        for (i = 0; i < 2; i++, vertical = !vertical)
++        {
++            int *pos = vertical ? &y : &x;
++            int size = vertical ? menu->Height : menu->Width;
++            int start = vertical ? info.rcWork.top : info.rcWork.left;
++            int end = vertical ? info.rcWork.bottom : info.rcWork.right;
++            int before = (vertical ? exclude->top : exclude->left) - size;
++            int after = vertical ? exclude->bottom : exclude->right;
++
++            if (after <= end - size && (before < start || after - *pos <= *pos - before))
++                *pos = after;
++            else if (before >= start)
++                *pos = before;
++            else
++                continue;
++            break;
++        }
++    }
++
+     if (!top_popup)
+     {
+         top_popup = menu->hWnd;
+@@ -3534,7 +3561,7 @@ static HMENU show_sub_popup( HWND owner, HMENU hmenu, BOOL select_first, UINT fl
+     flags &= ~(TPM_CENTERALIGN | TPM_RIGHTALIGN | TPM_VCENTERALIGN | TPM_BOTTOMALIGN);
+     init_popup( owner, item->hSubMenu, flags );
+     show_popup( owner, item->hSubMenu, menu->FocusedItem, flags,
+-                rect.left, rect.top, rect.right, rect.bottom );
++                rect.left, rect.top, rect.right, rect.bottom, NULL );
+     if (select_first) move_selection( owner, item->hSubMenu, ITEM_NEXT );
+     return item->hSubMenu;
+ }
+@@ -4637,7 +4664,7 @@ BOOL WINAPI NtUserTrackPopupMenuEx( HMENU handle, UINT flags, INT x, INT y, HWND
+             init_sys_menu_popup( handle, get_window_long( hwnd, GWL_STYLE ),
+                                  get_class_long( hwnd, GCL_STYLE, FALSE ));
+
+-        if (show_popup( hwnd, handle, 0, flags, x, y, 0, 0 ))
++        if (show_popup( hwnd, handle, 0, flags, x, y, 0, 0, params ? &params->rcExclude : NULL ))
+             ret = track_menu( handle, flags | TPM_POPUPMENU, 0, 0, hwnd,
+                               params ? &params->rcExclude : NULL );
+         exit_tracking( hwnd, TRUE );

@@ -2,6 +2,25 @@
 
 An experimental Wine 11.20 build and launcher for **Windows Photoshop on x86-64 Linux**. Bring your own licensed installer and Adobe account. This project is independent of Adobe and does not include Photoshop.
 
+## Download v0.1.0
+
+Get the **[Linux x86-64 runtime and SHA-256 checksum](https://github.com/Steez-47/linux-photoshop-cl/releases/tag/v0.1.0)**. This build targets Fedora 45. Other distributions may need a source build if their system libraries differ. Keep the extracted directory in a permanent location if you create desktop shortcuts.
+
+Setup downloads third-party dependencies. Install Bash, Python 3, Winetricks, cabextract, curl, tar, zstd, xz, unzip, fontconfig and a Vulkan-capable graphics driver first. Run these commands as your regular user from the download directory.
+
+```bash
+sha256sum -c linux-photoshop-cl-v0.1.0-linux-x86_64.tar.xz.sha256
+tar -xf linux-photoshop-cl-v0.1.0-linux-x86_64.tar.xz
+cd linux-photoshop-cl-v0.1.0
+./bin/photoshop-cl doctor
+./bin/photoshop-cl setup
+./bin/photoshop-cl install /path/to/Set-up.exe
+./bin/photoshop-cl versions
+./bin/photoshop-cl photoshop
+```
+
+Use a dedicated Wine prefix. The default is `~/.local/share/photoshop-cl/prefix`. An existing `WINEPREFIX` overrides it. To isolate a test, pass `--prefix "$HOME/ps-test"` before each command, including `setup`. Install and launch rename Adobe’s CEF sign-in helper to `.disabled` to request a browser fallback. This affects other Adobe apps in the same prefix. Sign-in may still fail.
+
 ## Compatibility
 
 Tests on Fedora 45 KDE with an NVIDIA RTX 4070 SUPER (driver 615.78.08) used a copy of an existing prefix. The GPU checks ran on XWayland. New installations and sign-in need separate testing.
@@ -30,11 +49,11 @@ The star marks the selected installation. The launcher scans the Adobe folders u
 1. Use a fresh prefix for an isolated install. Pass the same `--prefix "$HOME/ps-test"` before each command in Quick Start. Record installation, sign-in, launch and relaunch separately.
 2. Run `versions`, then `--version ID doctor` and `--version ID gpu-test`. Check the sniffer result for that installation. Older releases may lack a sniffer.
 3. In Photoshop, choose **File → Scripts → Browse** and select [the smoke test](tools/photoshop-smoke.jsx). It creates a small layered PSD and a PNG in a new temporary folder. It closes only its test document and reports the result and folder. Check that the PNG is a solid blue 64 × 64 image (`#336699`).
-4. Report your results using the compatibility issue template. Remove personal information, document names, tokens and local paths from logs first.
+4. Report your results using the [compatibility issue template](https://github.com/Steez-47/linux-photoshop-cl/issues/new?template=compatibility.md). Remove personal information, document names, tokens and local paths from logs first.
 
 Run `python3 -B -m unittest discover -s tests -v` to check the launcher without Adobe software. These tests use simulated installations.
 
-## What's Inside
+## What's inside
 
 - **`wine/`** — Separate checkout of **`wine-11.20`** (`photoshop-cl` branch) carrying **201 patches** consolidated and improved from `PhialsBasement/wine-adobe-installers`, `stardazed/wine-patches`, `le-birnes/LinDobe`, and `Nico-LaFoucate/neutron-wine`, plus our own Fedora 45 / binutils 2.45+ preloader fix:
   - **Adobe Installer & XML/MSHTML fixes**: Embedded XML declaration tolerance (`libxml2`/`msxml3`), MSHTML `FEATURE_BROWSER_EMULATION` / `queryCommandSupported` / `MutationObserver` / `atob`/`btoa` / `createTreeWalker`, JScript `Object.entries`/`values`/`assign` & surrogate pairs, `msvcrt` `_FindAndUnlinkFrame` NULL guard, MSI rollback/patch fixes, `appxdeploymentclient`.
@@ -56,13 +75,15 @@ Run `python3 -B -m unittest discover -s tests -v` to check the launcher without 
 
 ## Quick Start
 
-For a runtime archive, extract it, enter its directory and start at step 2. Setup still needs internet access, Bash, Python 3, Winetricks, cabextract, curl, tar, zstd, xz, unzip, fontconfig and a Vulkan-capable graphics driver. Use a dedicated Wine prefix. By default the launcher stores data under `~/.local/share/photoshop-cl` and respects `WINEPREFIX`.
+If you downloaded the runtime, skip to step 2.
 
 ### 1. Build the Wine fork and patched GPU stack from source
 
-Install Git, GCC/G++, Make, Flex, Bison, the i686 and x86_64 MinGW-w64 toolchains (including C++ and binutils), Meson, Ninja and Wine's build dependencies for your distribution. Include development headers for Vulkan, X11, Wayland, FreeType, fontconfig, OpenCL and CUPS. Review the Wine configure output for missing features.
+Install Git, GCC/G++, Make, Flex, Bison, the i686 and x86_64 MinGW-w64 toolchains (including C++ and binutils), Meson, Ninja, glslang and Wine's build dependencies for your distribution. Include development headers for Vulkan, X11, Wayland, FreeType, fontconfig, OpenCL and CUPS. Review the Wine configure output for missing features.
 
-On a fresh clone the build downloads the pinned Wine 11.20 source and applies the patch series. Run `./scripts/prepare-wine.sh` to do just this step. An existing developer checkout under `wine/` is left intact. When updating a generated checkout, move it aside before rebuilding with `build --clean` if the patch series changed.
+The [full source archive](https://github.com/Steez-47/linux-photoshop-cl/releases/download/v0.1.0/linux-photoshop-cl-v0.1.0-source.tar.xz) includes patched Wine, GPU sources and their submodules. Extract it, enter its directory and run `export PSCL_HOME="$PWD/build-home"` before building. Keep that setting for subsequent commands. The `SOURCES` file records the revisions. The build applies the GPU patches and downloads setup dependencies.
+
+On a fresh Git clone or with GitHub’s automatic source archives, the build downloads the pinned Wine 11.20 source and applies the patch series. Run `./scripts/prepare-wine.sh` to do just this step. An existing developer checkout under `wine/` is left intact. When updating a generated checkout, move it aside before rebuilding with `build --clean` if the patch series changed.
 
 ```bash
 ./bin/photoshop-cl build
@@ -93,8 +114,6 @@ sudo modprobe ntsync
 # For installers that accept --silent=1:
 ./bin/photoshop-cl install --silent /path/to/Set-up.exe
 ```
-
-The launcher renames Adobe's CEF sign-in helper to `.disabled` during install and launch to request a browser fallback. This affects other Adobe apps in that prefix. Sign-in may still fail.
 
 ### 4. Launch Photoshop and check hardware acceleration
 
@@ -137,12 +156,14 @@ Earlier launcher measurements, against the previous build (six alternating launc
 | Game controller and raw HID input are off. Pen tablets use XInput and are unaffected. | Removes Wine's idle input polling (about 5% of one core with a DualSense connected) | `PSCL_GAMEPADS=1` |
 | 10 s after Photoshop closes, leftover Adobe helpers and Wine services are stopped, unless something else is open in the prefix. | Frees about 560 MB and 13 processes | `PSCL_KEEP_BACKGROUND=1` (`PSCL_EXIT_GRACE=seconds` changes the delay) |
 
-### 5. Package a runtime archive from a source build
+### 5. Package a release from a Git checkout
 
 ```bash
 ./scripts/package-release.sh
-# Outputs dist/wine-11.20-pscl-<date>-linux-x86_64.tar.xz (+ .sha256)
+./scripts/package-source.sh
 ```
+
+Run both scripts from the same clean checkout after building Wine and the GPU libraries in a neutral path outside your home directory. Each script writes a tarball and a SHA-256 checksum to `dist/`.
 
 ## Earlier results on a different test system (Fedora 45 KDE, NVIDIA GeForce GTX 1660 SUPER)
 
@@ -157,6 +178,8 @@ Earlier launcher measurements, against the previous build (six alternating launc
 | Large-Heap Cache (400 × 4 MB = 1.6 GB) | **`5.7 ms` (`283.12 GB/s`)** vs stock Wine `718.1 ms` (`2.23 GB/s`) (**126× faster**) |
 | Display Backends | Both **X11/XWayland** (`winex11.drv`) and **Native Wayland** (`winewayland.drv`) verified with live NVIDIA VRAM allocation |
 
-## License
+## Component licenses
 
 The Wine fork (`wine/`) and Wine patches (`patches/wine/`) are licensed under **LGPL-2.1-or-later**, matching upstream Wine. Dependency patches (`patches/deps/`) carry the license of their respective upstream projects (DXVK: zlib, vkd3d-proton / nvcuda: LGPL-2.1).
+
+The runtime ships third-party notices in `licenses/`. The corresponding source archive is available alongside it on the [release page](https://github.com/Steez-47/linux-photoshop-cl/releases/tag/v0.1.0). Adobe and Photoshop are trademarks of Adobe. No Adobe software, credentials or Wine prefix are included.

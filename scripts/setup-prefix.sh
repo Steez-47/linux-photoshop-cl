@@ -31,7 +31,7 @@ for t in winetricks cabextract curl; do
 done
 
 DEPS="$PSCL_HOME/deps"
-if [ ! -d "$DEPS/dxvk-3.1.1" ] || [ ! -d "$DEPS/vkd3d-proton-3.0.1" ] || [ ! -d "$DEPS/nvidia-libs-v1.0.2" ]; then
+if [ ! -d "$DEPS/dxvk-3.1.1" ] || [ ! -d "$DEPS/vkd3d-proton-3.0.1" ] || [ ! -d "$DEPS/nvidia-libs-v1.0.2" ] || [ ! -f "$DEPS/selawik/selawk.ttf" ]; then
   "$ROOT/scripts/fetch-deps.sh"
 fi
 DXVK_DIR="$DEPS/dxvk-3.1.1"

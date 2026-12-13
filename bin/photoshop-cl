@@ -256,6 +256,7 @@ case "$cmd" in
     ;;
   doctor)
     echo "=== linux-photoshop-cl doctor ==="
+    echo "Launcher:    v$(<"$ROOT/VERSION")"
     echo "Runtime:     $PSCL_RUNTIME ($("$PSCL_RUNTIME/bin/wine" --version 2>/dev/null || echo 'NOT BUILT'))"
     echo "Prefix:      $WINEPREFIX ($([ -f "$WINEPREFIX/system.reg" ] && echo 'initialized' || echo 'not initialized'))"
     echo "Kernel sync: $([ -r /dev/ntsync ] && echo 'ntsync READY (/dev/ntsync)' || echo 'ntsync unavailable (run: sudo modprobe ntsync)')"

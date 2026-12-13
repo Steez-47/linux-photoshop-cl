@@ -18,6 +18,7 @@ class Launcher(unittest.TestCase):
         self.root = self.home / "source tree"
         for directory in ("bin", "scripts", "config"):
             shutil.copytree(ROOT / directory, self.root / directory)
+        shutil.copy(ROOT / "VERSION", self.root)
         self.prefix = self.home / "test prefix"
         self.assets = self.home / "assets"
         self.log = self.home / "calls"
@@ -84,7 +85,9 @@ class Launcher(unittest.TestCase):
         self.install("Adobe Photoshop 2026")
         (self.home / "runtime/bin/wine").unlink()
         self.assertIn("missing Wine runtime", self.cli("ps", rc=1))
-        self.assertIn("NOT BUILT", self.cli("doctor"))
+        report = self.cli("doctor")
+        self.assertIn("NOT BUILT", report)
+        self.assertIn("v" + (ROOT / "VERSION").read_text().strip(), report)
 
     def test_ambiguous(self):
         name = "Adobe Photoshop CS6"

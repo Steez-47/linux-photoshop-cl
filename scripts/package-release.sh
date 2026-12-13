@@ -5,7 +5,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 source "$ROOT/bin/env.sh"
 
-VER="${1:-wine-11.20-pscl-$(date +%Y%m%d)}"
+VER="${1:-linux-photoshop-cl-v$(<"$ROOT/VERSION")}"
 case "$VER" in
   ''|*[!A-Za-z0-9._-]*|.*|.. )
     echo "error: invalid release version '$VER' (must match [A-Za-z0-9._-]+)" >&2
@@ -26,17 +26,28 @@ mkdir -p "$STAGE/lib/pscl-gpu/x64" "$STAGE/licenses/wine" "$OUT_DIR"
 
 cp "$ROOT"/wine/{AUTHORS,COPYING.LIB,LICENSE,NOTICES.md} "$STAGE/licenses/wine/"
 sources="$PSCL_HOME/deps/src"
-if [[ -f "$sources/dxvk-pscl/LICENSE" && -f "$sources/nvcuda-pscl/LICENSE.md" && -f "$sources/vkd3d-proton-pscl/LICENSE" ]]; then
-  mkdir -p "$STAGE/licenses"/{dxvk,nvcuda,vkd3d-proton}
-  cp "$sources/dxvk-pscl/LICENSE" "$STAGE/licenses/dxvk/"
-  cp "$sources/nvcuda-pscl/LICENSE.md" "$STAGE/licenses/nvcuda/"
-  cp "$sources/vkd3d-proton-pscl"/{AUTHORS,COPYING,LICENSE} "$STAGE/licenses/vkd3d-proton/"
-else
-  echo "warning: GPU source checkouts missing. Rebuild GPU dependencies to include license files before distribution." >&2
-fi
+for project in dxvk nvcuda vkd3d-proton; do
+  mkdir -p "$STAGE/licenses/$project"
+  (
+    cd "$sources/$project-pscl"
+    if [[ "$project" == nvcuda ]]; then
+      cp LICENSE.md "$STAGE/licenses/$project/"
+    else
+      cp LICENSE "$STAGE/licenses/$project/"
+    fi
+    # Preserve notices from bundled libraries, including nested submodules.
+    find . -type d \( -name .git -o -name build -o -name build.w64 \) -prune -o \
+      -type f \( -iname 'LICENSE*' -o -iname 'COPYING*' -o -name AUTHORS -o -name NOTICE \) \
+      -exec cp --parents -t "$STAGE/licenses/$project" {} +
+  )
+done
 cp -a "$PSCL_RUNTIME" "$STAGE/runtime"
-cp -a "$ROOT/bin" "$ROOT/config" "$ROOT/shims" "$ROOT/tools" "$ROOT/assets" "$ROOT/README.md" "$STAGE/"
-mkdir -p "$STAGE/scripts"
+mkdir -p "$STAGE"/{assets,bin,config,scripts,tools}
+cp "$ROOT/assets/icon.svg" "$STAGE/assets/"
+cp "$ROOT/bin"/{env.sh,photoshop-cl} "$STAGE/bin/"
+cp "$ROOT/config"/{adobewine.xml,apps.txt,dxvk.conf,fonts.conf} "$STAGE/config/"
+cp "$ROOT/tools/photoshop-smoke.jsx" "$STAGE/tools/"
+cp "$ROOT"/{README.md,VERSION} "$STAGE/"
 cp -a "$ROOT/scripts/fetch-deps.sh" "$ROOT/scripts/setup-prefix.sh" \
       "$ROOT/scripts/register-fonts.sh" "$ROOT/scripts/selawik-as-segoe.py" \
       "$ROOT/scripts/photoshop.py" "$ROOT/scripts/sync-assets.sh" "$STAGE/scripts/"
@@ -44,7 +55,8 @@ cp "$gpu"/{d3d11.dll,d3d12.dll,d3d12core.dll,nvcuda.dll,d3d12fl.exe,gpu_probe.ex
 
 # Wine embeds compile-time source paths in generated headers and binaries.
 if LC_ALL=C grep -rqF -- "$HOME/" "$STAGE/runtime" "$STAGE/lib"; then
-  echo "warning: local home paths embedded in this build. Rebuild in a neutral directory before publishing." >&2
+  echo "error: local home paths embedded in this build. Rebuild in a neutral directory before publishing." >&2
+  exit 1
 fi
 
 TAR_NAME="$VER-linux-x86_64.tar.xz"

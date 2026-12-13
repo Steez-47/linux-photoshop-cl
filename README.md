@@ -55,7 +55,7 @@ Run `python3 -B -m unittest discover -s tests -v` to check the launcher without 
 
 ## What's inside
 
-- **`wine/`** — Separate checkout of **`wine-11.20`** (`photoshop-cl` branch) carrying **201 patches** consolidated and improved from `PhialsBasement/wine-adobe-installers`, `stardazed/wine-patches`, `le-birnes/LinDobe`, and `Nico-LaFoucate/neutron-wine`, plus our own Fedora 45 / binutils 2.45+ preloader fix:
+- **`wine/`** — Separate checkout of **`wine-11.20`** (`photoshop-cl` branch) carrying **202 patches** consolidated and improved from `PhialsBasement/wine-adobe-installers`, `stardazed/wine-patches`, `le-birnes/LinDobe`, and `Nico-LaFoucate/neutron-wine`, plus our own Fedora 45 / binutils 2.45+ preloader fix:
   - **Adobe Installer & XML/MSHTML fixes**: Embedded XML declaration tolerance (`libxml2`/`msxml3`), MSHTML `FEATURE_BROWSER_EMULATION` / `queryCommandSupported` / `MutationObserver` / `atob`/`btoa` / `createTreeWalker`, JScript `Object.entries`/`values`/`assign` & surrogate pairs, `msvcrt` `_FindAndUnlinkFrame` NULL guard, MSI rollback/patch fixes, `appxdeploymentclient`.
   - **Direct3D 12, DirectComposition, DXGI, DXCore & OpenCL**: DXGI composition swapchains & DirectComposition visual/target bridge, `dxcore` adapter properties (`IsHardware`, `IsDetachable`, `IsIntegrated`), D3DKMT vblank & host-fd shared handle escapes, Vulkan Win32 memory handles, OpenCL `clCreateCommandQueueWithProperties` & OpenCL/D3D11 buffer sharing, non-fatal `winevulkan` thunk asserts.
   - **Direct2D, DirectWrite & GDI+**: `DrawGeometryRealization` on bitmap targets, analytic curve coverage, multisampled targets, command list playback, shader compile-once-per-process, `IDWriteTextLayout::HitTestPoint`, quarter-pixel glyph positioning, fast 32bpp ARGB alpha-blending, Bézier subdivision & ear-clip fallback.
@@ -144,7 +144,7 @@ Sync skips existing files it does not manage. Removing a source file also remove
 
 Photoshop 2026 on XWayland reached the splash screen in **3.82 s** (previously 5.70 s) and mapped its main window in **10.21 s** (previously 13.43 s). These are medians from three alternating launches per build on the same cloned prefix with Wine stopped between runs. Window appearance does not measure when every tool is ready.
 
-The shared DirectWrite factory now reuses font collections. The launcher starts Wine and printer discovery during asset sync. Set `PSCL_PRIME_PRINT=0` to run discovery at the usual time. The Layers panel popup also respects Photoshop’s exclusion rectangle so releasing the opening click leaves the adjustment menu open.
+The shared DirectWrite factory now reuses font collections. The launcher starts Wine and printer discovery during asset sync. Set `PSCL_PRIME_PRINT=0` to run discovery at the usual time. On native Wayland, Wine now waits until the desktop exists to start its desktop clipboard thread. The Layers panel popup also respects Photoshop’s exclusion rectangle so releasing the opening click leaves the adjustment menu open.
 
 Earlier launcher measurements, against the previous build (six alternating launches each, medians): first window `6.3 → 5.1 s`, usable `16.7 → 15.3 s`, idle CPU `9.2% → 3.1%` of one core, processes left after quitting `13 → 0`.
 

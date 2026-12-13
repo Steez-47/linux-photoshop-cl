@@ -1,0 +1,76 @@
+winewayland: Let the desktop process start its clipboard after creating the desktop.
+
+On compositors without zwlr_data_control_manager_v1, the per-process
+clipboard thread can register a class while explorer is still loading
+the graphics driver. Patch 0072 then forces a placeholder desktop with
+no driver GUID. Use explorer's own clipboard thread in desktop mode.
+Other Wayland applications keep their per-process clipboard windows.
+
+diff --git a/dlls/winewayland.drv/dllmain.c b/dlls/winewayland.drv/dllmain.c
+index 8055d88..5e9a04f 100644
+--- a/dlls/winewayland.drv/dllmain.c
++++ b/dlls/winewayland.drv/dllmain.c
+@@ -106,8 +106,16 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, void *reserved)
+         return FALSE;
+
+     /* Read wayland events from a dedicated thread. */
+     CloseHandle(CreateThread(NULL, 0, wayland_read_events_thread, NULL, 0, &tid));
++
++    /* Explorer starts its own clipboard thread after creating the desktop.
++     * Registering a clipboard class here can force a placeholder desktop
++     * before explorer publishes the graphics driver for the real one. */
++    if (GetModuleHandleW(L"explorer.exe") == GetModuleHandleW(NULL) &&
++        wcsstr(GetCommandLineW(), L"/desktop"))
++        return TRUE;
++
+     /* Handle clipboard events in a dedicated thread, if needed. */
+     if (!WAYLANDDRV_UNIX_CALL(init_clipboard, NULL))
+         CloseHandle(CreateThread(NULL, 0, clipboard_thread, NULL, 0, &tid));
+
+diff --git a/dlls/winewayland.drv/wayland_data_device.c b/dlls/winewayland.drv/wayland_data_device.c
+index fbf58b9..841c705 100644
+--- a/dlls/winewayland.drv/wayland_data_device.c
++++ b/dlls/winewayland.drv/wayland_data_device.c
+@@ -968,11 +968,11 @@ LRESULT WAYLAND_ClipboardWindowProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
+ {
+     switch (msg)
+     {
+     case WM_NCCREATE:
+-        /* Disable the default clipboard window in the desktop process if we are
+-         * using the core wl_data_device protocol. */
+-        if (!process_wayland.zwlr_data_control_manager_v1 &&
++        /* Only reject the default clipboard window when this process
++         * already requested its own Wayland clipboard thread. */
++        if (process_wayland.per_process_clipboard &&
+             process_wayland.wl_data_device_manager &&
+             !is_winewayland_clipboard_hwnd(hwnd))
+         {
+             return FALSE;
+diff --git a/dlls/winewayland.drv/waylanddrv.h b/dlls/winewayland.drv/waylanddrv.h
+index 1cb525b..c4a0c50 100644
+--- a/dlls/winewayland.drv/waylanddrv.h
++++ b/dlls/winewayland.drv/waylanddrv.h
+@@ -181,8 +181,9 @@ struct wayland
+     struct zwp_relative_pointer_manager_v1 *zwp_relative_pointer_manager_v1;
+     struct zwp_text_input_manager_v3 *zwp_text_input_manager_v3;
+     struct zwlr_data_control_manager_v1 *zwlr_data_control_manager_v1;
+     struct wl_data_device_manager *wl_data_device_manager;
++    BOOL per_process_clipboard;
+     struct xdg_toplevel_icon_manager_v1 *xdg_toplevel_icon_manager_v1;
+     struct wp_cursor_shape_manager_v1 *wp_cursor_shape_manager_v1;
+     struct wp_pointer_warp_v1 *wp_pointer_warp_v1;
+     struct wp_alpha_modifier_v1 *wp_alpha_modifier_v1;
+diff --git a/dlls/winewayland.drv/waylanddrv_main.c b/dlls/winewayland.drv/waylanddrv_main.c
+index a6f2af1..24dae03 100644
+--- a/dlls/winewayland.drv/waylanddrv_main.c
++++ b/dlls/winewayland.drv/waylanddrv_main.c
+@@ -167,8 +167,9 @@ static NTSTATUS waylanddrv_unix_init_clipboard(void *arg)
+     /* If the compositor supports zwlr_data_control_manager_v1, we don't need
+      * per-process clipboard window and handling, we can use the default clipboard
+      * window from the desktop process. */
+     if (process_wayland.zwlr_data_control_manager_v1) return STATUS_UNSUCCESSFUL;
++    process_wayland.per_process_clipboard = TRUE;
+     return STATUS_SUCCESS;
+ }
+
+ const unixlib_entry_t __wine_unix_call_funcs[] =
